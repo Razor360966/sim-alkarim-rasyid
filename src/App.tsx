@@ -34,6 +34,7 @@ const AcademicYears = lazyRetry(() => import("./pages/AcademicYears"), "Academic
 const Subjects = lazyRetry(() => import("./pages/Subjects"), "Subjects");
 const Classes = lazyRetry(() => import("./pages/Classes"), "Classes");
 const Teachers = lazyRetry(() => import("./pages/Teachers"), "Teachers");
+const LeaveManagement = lazyRetry(() => import("./pages/LeaveManagement"), "LeaveManagement");
 const Students = lazyRetry(() => import("./pages/Students"), "Students");
 const CurriculumMatrixPage = lazyRetry(() => import("./pages/CurriculumMatrix"), "CurriculumMatrix");
 const Semesters = lazyRetry(() => import("./pages/Semesters"), "Semesters");
@@ -150,6 +151,7 @@ export default function App() {
                         <Route path="subjects" element={<Subjects />} />
                         <Route path="classes" element={<Classes />} />
                         <Route path="teachers" element={<Teachers />} />
+                        <Route path="leaves" element={<LeaveManagement />} />
                         <Route path="students" element={<Students />} />
                         <Route path="users" element={<Users />} />
                         <Route path="lesson-periods" element={<LessonPeriods />} />

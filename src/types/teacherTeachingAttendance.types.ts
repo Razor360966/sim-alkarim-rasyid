@@ -86,6 +86,7 @@ export interface TeacherTeachingAttendance {
   
   // Late > 15 minutes validation & per-JP locking fields
   lateMinutes?: number;
+  isLateOver15?: boolean;
   scheduleStartTime?: string;
   scheduleEndTime?: string;
   requiresLateValidation?: boolean;
@@ -100,6 +101,12 @@ export interface TeacherTeachingAttendance {
   recordedByUserId?: string;
   recordedByUserName?: string;
   isInputSusulan?: boolean;
+
+  // Leave Integration fields
+  isLeave?: boolean;
+  leaveId?: string;
+  leaveType?: string;
+
   createdAt?: string;
   updatedAt?: string;
 }
@@ -174,6 +181,9 @@ export interface TeacherAttendanceSummary {
   digantikanJP: number; // Digantikan (JP): Jadwal asli guru yang diajar guru pengganti resmi
   tidakHadirJP: number; // Tidak Hadir (JP): Jadwal asli guru yang tidak hadir & tanpa pengganti
   terlambatJP: number; // Terlambat (JP): Metrik informasi murni (tidak mengubah Kehadiran/Total JP)
+  terlambatOverToleranceJP: number; // Jumlah kejadian JP yang keterlambatannya melewati batas toleransi aktif
+  terlambatOverToleranceCount: number; // Jumlah sesi yang melewati batas toleransi aktif
+  toleranceMinutes?: number; // Nilai batas toleransi yang sedang aktif
   totalJP: number; // Total JP: Kehadiran (JP) + Menggantikan (JP)
   kehadiranPercentage: number; // Persentase Kehadiran: (hadirJP / jmlJp) * 100
 

@@ -31,6 +31,7 @@ import {
   Settings as SettingsIcon,
   Clock,
   Calendar,
+  CalendarOff,
   Grid,
   Award,
   Shield,
@@ -164,6 +165,7 @@ export const MainLayout: React.FC = () => {
     { name: "Struktur Kurikulum", path: "/curriculum-matrix", icon: School, roles: ["admin", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "ketua yayasan"] },
     { name: "Kelas", path: "/classes", icon: DoorClosed, roles: ["admin", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "tata usaha", "operator", "ketua yayasan"] },
     { name: "Guru & Staf", path: "/teachers", icon: GraduationCap, roles: ["admin", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "tata usaha", "operator", "ketua yayasan"] },
+    { name: "Manajemen Cuti", path: "/leaves", icon: CalendarOff, roles: ["admin", "operator", "wakil kepala sekolah"] },
     { name: "Siswa", path: "/students", icon: Users, roles: ["admin", "kepala sekolah", "wakil kepala sekolah", "tata usaha", "operator", "ketua yayasan"] },
     { name: "Ceklis Barang Santri", path: "/inventaris-santri", icon: ClipboardList, roles: ["admin", "kepala sekolah", "wakil kepala sekolah", "tata usaha", "operator", "ketua yayasan", "guru", "musrif"] },
     { name: "Manajemen Akun", path: "/users", icon: UserIcon, roles: ["admin", "operator"] },
@@ -263,6 +265,13 @@ export const MainLayout: React.FC = () => {
 
   const activeMappedRoles = getMappedActiveRoles(activeRole || user.role || "");
   let allowedMenuItems = menuItems.filter(item => {
+    if (item.path === "/leaves") {
+      const isDirectAdmin = activeMappedRoles.includes("admin") || activeMappedRoles.includes("operator");
+      const isWakakur = (activeRole || user.role || "").toLowerCase().includes("wakakur") ||
+                        (user.roles || []).some(r => (r || "").toLowerCase().includes("wakakur"));
+      return isDirectAdmin || isWakakur;
+    }
+
     if (item.path === "/inventaris-santri") {
       const isAdminUser = activeMappedRoles.includes("admin") || activeMappedRoles.includes("operator");
       return isAdminUser || isAssignedPetugas;

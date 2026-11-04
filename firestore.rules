@@ -40,8 +40,34 @@ service cloud.firestore {
       return isAuthenticated() && (
         isSuperAdmin() ||
         (hasUserDoc() && (
-          getUserRole() in ['admin', 'operator', 'kepala sekolah', 'kepala_sekolah', 'wakil kepala sekolah', 'wakil_kepala_sekolah', 'tata usaha', 'tata_usaha', 'wakakur', 'wakakurikulum', 'wakasis', 'wakasarpras', 'kurikulum', 'ketua yayasan', 'ketua_yayasan', 'pimpinan', 'yayasan'] ||
-          getUserRoles().hasAny(['admin', 'operator', 'kepala sekolah', 'kepala_sekolah', 'wakil kepala sekolah', 'wakil_kepala_sekolah', 'tata usaha', 'tata_usaha', 'wakakur', 'wakakurikulum', 'wakasis', 'wakasarpras', 'kurikulum', 'ketua yayasan', 'ketua_yayasan', 'pimpinan', 'yayasan'])
+          getUserRole() in [
+            'admin', 'Admin', 'ADMIN',
+            'operator', 'Operator', 'OPERATOR',
+            'kepala sekolah', 'Kepala Sekolah', 'KEPALA SEKOLAH', 'kepala_sekolah',
+            'wakil kepala sekolah', 'Wakil Kepala Sekolah', 'WAKIL KEPALA SEKOLAH', 'wakil_kepala_sekolah',
+            'wakakur', 'Wakakur', 'WAKAKUR',
+            'waka kurikulum', 'Waka Kurikulum', 'WAKA KURIKULUM', 'waka_kurikulum',
+            'wakakurikulum', 'Wakakurikulum', 'WAKAKURIKULUM',
+            'kurikulum', 'Kurikulum', 'KURIKULUM',
+            'wakasis', 'Wakasis', 'wakasarpras', 'Wakasarpras',
+            'tata usaha', 'Tata Usaha', 'tata_usaha',
+            'ketua yayasan', 'Ketua Yayasan', 'ketua_yayasan',
+            'pimpinan', 'Pimpinan', 'yayasan'
+          ] ||
+          getUserRoles().hasAny([
+            'admin', 'Admin', 'ADMIN',
+            'operator', 'Operator', 'OPERATOR',
+            'kepala sekolah', 'Kepala Sekolah', 'KEPALA SEKOLAH', 'kepala_sekolah',
+            'wakil kepala sekolah', 'Wakil Kepala Sekolah', 'WAKIL KEPALA SEKOLAH', 'wakil_kepala_sekolah',
+            'wakakur', 'Wakakur', 'WAKAKUR',
+            'waka kurikulum', 'Waka Kurikulum', 'WAKA KURIKULUM', 'waka_kurikulum',
+            'wakakurikulum', 'Wakakurikulum', 'WAKAKURIKULUM',
+            'kurikulum', 'Kurikulum', 'KURIKULUM',
+            'wakasis', 'Wakasis', 'wakasarpras', 'Wakasarpras',
+            'tata usaha', 'Tata Usaha', 'tata_usaha',
+            'ketua yayasan', 'Ketua Yayasan', 'ketua_yayasan',
+            'pimpinan', 'Pimpinan', 'yayasan'
+          ])
         ))
       );
     }
@@ -50,8 +76,22 @@ service cloud.firestore {
       return isAuthenticated() && (
         isAdminOrOperator() ||
         (hasUserDoc() && (
-          getUserRole() in ['wakil kepala sekolah', 'kepala sekolah', 'kurikulum', 'wakakur'] ||
-          getUserRoles().hasAny(['wakil kepala sekolah', 'kepala sekolah', 'kurikulum', 'wakakur'])
+          getUserRole() in [
+            'wakil kepala sekolah', 'Wakil Kepala Sekolah', 'wakil_kepala_sekolah',
+            'kepala sekolah', 'Kepala Sekolah', 'kepala_sekolah',
+            'kurikulum', 'Kurikulum', 'KURIKULUM',
+            'wakakur', 'Wakakur', 'WAKAKUR',
+            'waka kurikulum', 'Waka Kurikulum', 'WAKA KURIKULUM', 'waka_kurikulum',
+            'wakakurikulum', 'Wakakurikulum', 'WAKAKURIKULUM'
+          ] ||
+          getUserRoles().hasAny([
+            'wakil kepala sekolah', 'Wakil Kepala Sekolah', 'wakil_kepala_sekolah',
+            'kepala sekolah', 'Kepala Sekolah', 'kepala_sekolah',
+            'kurikulum', 'Kurikulum', 'KURIKULUM',
+            'wakakur', 'Wakakur', 'WAKAKUR',
+            'waka kurikulum', 'Waka Kurikulum', 'WAKA KURIKULUM', 'waka_kurikulum',
+            'wakakurikulum', 'Wakakurikulum', 'WAKAKURIKULUM'
+          ])
         ))
       );
     }
@@ -60,8 +100,16 @@ service cloud.firestore {
       return isAuthenticated() && (
         isAdminOrOperator() ||
         (hasUserDoc() && (
-          getUserRole() in ['ketua yayasan', 'pimpinan', 'yayasan'] ||
-          getUserRoles().hasAny(['ketua yayasan', 'pimpinan', 'yayasan'])
+          getUserRole() in [
+            'kepala sekolah', 'Kepala Sekolah', 'kepala_sekolah',
+            'ketua yayasan', 'Ketua Yayasan', 'ketua_yayasan',
+            'pimpinan', 'Pimpinan', 'yayasan'
+          ] ||
+          getUserRoles().hasAny([
+            'kepala sekolah', 'Kepala Sekolah', 'kepala_sekolah',
+            'ketua yayasan', 'Ketua Yayasan', 'ketua_yayasan',
+            'pimpinan', 'Pimpinan', 'yayasan'
+          ])
         ))
       );
     }
@@ -78,6 +126,30 @@ service cloud.firestore {
       return exists(verifPath) && (
         get(verifPath).data.status == 'LOCKED' || 
         get(verifPath).data.status == 'TERVERIFIKASI'
+      );
+    }
+
+    function canManageLeave() {
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        (hasUserDoc() && (
+          getUserRole() in [
+            'admin', 'Admin', 'ADMIN',
+            'operator', 'Operator', 'OPERATOR',
+            'wakakur', 'Wakakur', 'WAKAKUR',
+            'waka kurikulum', 'Waka Kurikulum', 'WAKA KURIKULUM', 'waka_kurikulum',
+            'wakakurikulum', 'Wakakurikulum', 'WAKAKURIKULUM',
+            'kurikulum', 'Kurikulum', 'KURIKULUM'
+          ] ||
+          getUserRoles().hasAny([
+            'admin', 'Admin', 'ADMIN',
+            'operator', 'Operator', 'OPERATOR',
+            'wakakur', 'Wakakur', 'WAKAKUR',
+            'waka kurikulum', 'Waka Kurikulum', 'WAKA KURIKULUM', 'waka_kurikulum',
+            'wakakurikulum', 'Wakakurikulum', 'WAKAKURIKULUM',
+            'kurikulum', 'Kurikulum', 'KURIKULUM'
+          ])
+        ))
       );
     }
 
@@ -831,7 +903,7 @@ service cloud.firestore {
       // Only Curriculum staff, Admin/Operator, and Leadership can create/edit/delete scenarios
       allow create: if isAuthenticated() && (
         isCurriculumStaff() || isAdminOrOperator()
-      ) && request.resource.data.createdBy == request.auth.uid;
+      );
       
       allow update: if isAuthenticated() && (
         isCurriculumStaff() || isAdminOrOperator() || isLeadershipOrEvaluator()
@@ -879,6 +951,18 @@ service cloud.firestore {
         isCurriculumStaff() || isAdminOrOperator() || isLeadershipOrEvaluator()
       );
       allow update, delete: if false; // Append-only audit trail
+    }
+
+    // =========================================================================
+    // EMPLOYEE LEAVES (MANAJEMEN CUTI GURU & STAFF)
+    // Only Admin & Wakakur can create, update, or cancel.
+    // Physical deletion is strictly prohibited (allow delete: if false;).
+    // =========================================================================
+    match /employee_leaves/{leaveId} {
+      allow read: if isAuthenticated();
+      allow create: if canManageLeave();
+      allow update: if canManageLeave();
+      allow delete: if false; // Non-destructive soft cancellation policy
     }
 
     // =========================================================================

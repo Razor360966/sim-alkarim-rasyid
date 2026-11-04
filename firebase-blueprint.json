@@ -67,6 +67,94 @@
         "examinerName": { "type": "string" }
       },
       "required": ["id", "studentId", "studentName", "className", "academicYear", "items", "updatedAt"]
+    },
+    "StudentViolation": {
+      "title": "StudentViolation",
+      "description": "Catatan pelanggaran kedisiplinan santri",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "className": { "type": "string" },
+        "violationType": { "type": "string", "enum": ["Ringan", "Sedang", "Berat"] },
+        "description": { "type": "string" },
+        "points": { "type": "number" },
+        "date": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "studentId", "studentName", "className", "violationType", "description", "points", "date", "createdAt"]
+    },
+    "StudentReward": {
+      "title": "StudentReward",
+      "description": "Catatan prestasi dan penghargaan santri",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "className": { "type": "string" },
+        "rewardType": { "type": "string", "enum": ["Akademik", "Akhlak", "Tahfidz"] },
+        "description": { "type": "string" },
+        "points": { "type": "number" },
+        "date": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "studentId", "studentName", "className", "rewardType", "description", "points", "date", "createdAt"]
+    },
+    "SarprasInventory": {
+      "title": "SarprasInventory",
+      "description": "Inventaris sarana dan prasarana sekolah",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "itemName": { "type": "string" },
+        "category": { "type": "string", "enum": ["Elektronik", "Mebel", "Kitab", "Fasilitas"] },
+        "quantity": { "type": "number" },
+        "goodConditionCount": { "type": "number" },
+        "damagedConditionCount": { "type": "number" },
+        "location": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "itemName", "category", "quantity", "goodConditionCount", "damagedConditionCount", "location", "createdAt"]
+    },
+    "SarprasMaintenance": {
+      "title": "SarprasMaintenance",
+      "description": "Pemeliharaan dan perbaikan aset sarana prasarana",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "itemName": { "type": "string" },
+        "reporterName": { "type": "string" },
+        "issueDescription": { "type": "string" },
+        "status": { "type": "string", "enum": ["Dilaporkan", "Sedang Diperbaiki", "Selesai"] },
+        "cost": { "type": "number" },
+        "date": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "itemName", "reporterName", "issueDescription", "status", "cost", "date", "createdAt"]
+    },
+    "EmployeeLeave": {
+      "title": "EmployeeLeave",
+      "description": "Data pencatatan cuti resmi guru dan staff kepegawaian",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
+        "employeeType": { "type": "string", "enum": ["GURU", "STAFF"] },
+        "leaveType": { "type": "string", "enum": ["TAHUNAN", "SAKIT", "IZIN", "MELAHIRKAN", "PENTING", "LAINNYA"] },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "reason": { "type": "string" },
+        "attachmentUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "COMPLETED", "CANCELLED"] },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "employeeId", "employeeName", "employeeType", "leaveType", "startDate", "endDate", "reason", "status", "createdBy", "createdAt"]
     }
   },
   "firestore": {
@@ -97,6 +185,34 @@
     "riwayat_pemeriksaan": {
       "schema": "object",
       "description": "Riwayat pemeriksaan barang santri yang tidak pernah dihapus"
+    },
+    "student_violations": {
+      "schema": "StudentViolation",
+      "description": "Catatan pelanggaran santri"
+    },
+    "student_rewards": {
+      "schema": "StudentReward",
+      "description": "Catatan reward santri"
+    },
+    "sarpras_inventory": {
+      "schema": "SarprasInventory",
+      "description": "Data inventaris sarana dan prasarana"
+    },
+    "sarpras_maintenance": {
+      "schema": "SarprasMaintenance",
+      "description": "Data pemeliharaan aset sarana dan prasarana"
+    },
+    "inventaris_status": {
+      "schema": "object",
+      "description": "Status pemeriksaan inventaris per santri"
+    },
+    "inventaris_status_logs": {
+      "schema": "object",
+      "description": "Log riwayat status inventaris"
+    },
+    "employee_leaves": {
+      "schema": "EmployeeLeave",
+      "description": "Koleksi pencatatan cuti resmi guru dan staf SIMAK"
     }
   }
 }

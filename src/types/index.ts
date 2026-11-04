@@ -153,3 +153,4 @@ export * from "./halaqohRecap.types";
 export * from "./halaqahAttendance.types";
 export * from "./eRapor.types";
 export * from "./scenario.types";
+export * from "./leave.types";

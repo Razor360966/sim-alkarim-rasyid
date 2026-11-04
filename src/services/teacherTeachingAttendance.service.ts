@@ -27,7 +27,7 @@ import { academicPlanningService } from "./academicPlanning.service";
 import { lessonPeriodService } from "./lessonPeriod.service";
 import { classService } from "./classService";
 import { schoolSettingsService, DEFAULT_TEACHING_ATTENDANCE_SETTINGS } from "./schoolSettings.service";
-import { SchoolSettings, Schedule, Subject, LessonPeriod, Class, TeacherAssignment } from "../types";
+import { SchoolSettings, Schedule, Subject, LessonPeriod, Class, TeacherAssignment, EmployeeLeave } from "../types";
 import { academicYearService } from "./academicYearService";
 import { semesterService } from "./semester.service";
 import { teacherHalaqahAttendanceService } from "./teacherHalaqahAttendance.service";
@@ -43,6 +43,26 @@ import firebaseConfigJson from "../../firebase-applet-config.json";
 const COLLECTION_NAME = "teacher_teaching_attendances";
 const AUDIT_LOGS_COLLECTION = "teacher_attendance_audit_logs";
 const SCHEDULE_EXCHANGES_COLLECTION = "schedule_exchanges";
+
+/**
+ * Generate array of YYYY-MM-DD date strings inclusive between startDate and endDate
+ */
+function getDatesInRange(startDate: string, endDate: string): string[] {
+  const dates: string[] = [];
+  try {
+    const cur = new Date(startDate + "T00:00:00Z");
+    const last = new Date(endDate + "T00:00:00Z");
+    while (cur <= last) {
+      dates.push(cur.toISOString().split("T")[0]);
+      cur.setUTCDate(cur.getUTCDate() + 1);
+    }
+  } catch (e) {
+    if (startDate && endDate && startDate <= endDate) {
+      dates.push(startDate);
+    }
+  }
+  return dates;
+}
 
 /**
  * Recursively removes all `undefined` values from an object or array.
@@ -683,6 +703,23 @@ export const teacherTeachingAttendanceService = {
       existingRecords.set(recordId, { ...data, id: recordId });
     });
 
+    // 5b. Load active teacher leaves for this date to display Cuti status administratively
+    const activeLeavesForDate: EmployeeLeave[] = [];
+    try {
+      const leavesColRef = collection(db, "employee_leaves");
+      const leavesSnap = await getDocs(leavesColRef);
+      leavesSnap.forEach(ld => {
+        const lData = ld.data() as EmployeeLeave;
+        if (lData.status !== "CANCELLED" && lData.employeeType === "GURU") {
+          if (lData.startDate <= dateStr && lData.endDate >= dateStr) {
+            activeLeavesForDate.push({ id: ld.id, ...lData });
+          }
+        }
+      });
+    } catch (e) {
+      console.warn("[getAttendanceForDate] Non-blocking warning querying leaves:", e);
+    }
+
     // 6. Map Auto Scheduler schedule records directly to Absensi Mengajar items (1:1 with scheduleId)
     const items: TeacherTeachingAttendance[] = daySchedules.map(sch => {
       const existing = existingRecords.get(sch.id!);
@@ -723,7 +760,31 @@ export const teacherTeachingAttendanceService = {
       const timeSlot = period ? `${period.startTime} - ${period.endTime}` : ((sch as any).timeSlot || "");
       const roomName = cls?.roomCode || cls?.name || sch.className || "";
 
+      // Check if scheduled teacher has an active leave on dateStr
+      const matchedLeave = activeLeavesForDate.find(l => 
+        l.employeeId === (existing?.teacherId || activeTeacherId) || 
+        (l.employeeName && (l.employeeName.toLowerCase() === (existing?.teacherName || activeTeacherName).toLowerCase()))
+      );
+
       if (existing) {
+        let updatedStatus = existing.status;
+        let updatedNotes = existing.notes || "";
+
+        if (matchedLeave) {
+          if (existing.checkInTime || existing.status === "Hadir Mengajar" || existing.status === "Terlambat") {
+            // Anomali: Ada presensi kehadiran aktual saat guru memiliki cuti aktif
+            if (!updatedNotes.includes("Anomali")) {
+              updatedNotes = (updatedNotes ? updatedNotes + " • " : "") + `[Anomali: Guru memiliki Cuti ${matchedLeave.leaveType}]`;
+            }
+          } else if (existing.status === "Digantikan Guru Lain" || existing.substituteTeacherId) {
+            // Sudah digantikan guru lain (Kondisi 2)
+          } else if (!existing.status || existing.status === "Belum Diverifikasi" || existing.status === "Belum Dimulai" || existing.status === "Belum Terkonfirmasi") {
+            // Kondisi 1: Guru cuti tanpa pengganti
+            updatedStatus = "Tidak Hadir";
+            updatedNotes = `Cuti (${matchedLeave.leaveType}): ${matchedLeave.reason}`;
+          }
+        }
+
         return {
           ...existing,
           scheduleId: sch.id!,
@@ -742,11 +803,21 @@ export const teacherTeachingAttendanceService = {
           academicYearId: sch.academicYearId || ayId,
           semesterId: sch.semesterId || semId,
           day: dayName,
-          date: dateStr
+          date: dateStr,
+          status: updatedStatus,
+          notes: updatedNotes
         };
       }
 
       // Default item if not saved yet
+      const defaultStatus = kaldikInfo.isKbmDisabled 
+        ? "KBM Ditiadakan" 
+        : (matchedLeave ? "Tidak Hadir" : "Belum Diverifikasi");
+
+      const defaultNotes = kaldikInfo.isKbmDisabled 
+        ? (kaldikInfo.lockReason || "KBM Ditiadakan") 
+        : (matchedLeave ? `Cuti (${matchedLeave.leaveType}): ${matchedLeave.reason}` : "");
+
       return {
         date: dateStr,
         day: dayName,
@@ -765,8 +836,8 @@ export const teacherTeachingAttendanceService = {
         jp: formattedJp,
         roomName,
         timeSlot,
-        status: kaldikInfo.isKbmDisabled ? "KBM Ditiadakan" : "Belum Diverifikasi",
-        notes: kaldikInfo.isKbmDisabled ? (kaldikInfo.lockReason || "KBM Ditiadakan") : ""
+        status: defaultStatus,
+        notes: defaultNotes
       };
     });
 
@@ -1823,6 +1894,118 @@ export const teacherTeachingAttendanceService = {
           rawRecords.push({ id: d.id, ...data });
         }
       });
+
+      // 5c. Integrate active teacher leaves administratively into Rekap (Zero Regression / No fake QR documents)
+      if (filters.startDate && filters.endDate) {
+        try {
+          const leavesColRef = collection(db, "employee_leaves");
+          const leavesSnap = await getDocs(leavesColRef);
+          const activeTeacherLeaves: EmployeeLeave[] = [];
+
+          leavesSnap.forEach(ld => {
+            const lData = ld.data() as EmployeeLeave;
+            if (lData.status !== "CANCELLED" && lData.employeeType === "GURU") {
+              if (filters.teacherId && lData.employeeId !== filters.teacherId) {
+                return;
+              }
+              // Overlap check with [filters.startDate, filters.endDate]
+              if (lData.startDate <= filters.endDate! && lData.endDate >= filters.startDate!) {
+                activeTeacherLeaves.push({ id: ld.id, ...lData });
+              }
+            }
+          });
+
+          if (activeTeacherLeaves.length > 0) {
+            const allSchedules = await scheduleService.getSchedules(filters.academicYearId, filters.semesterId);
+            const rangeDates = getDatesInRange(filters.startDate, filters.endDate);
+
+            // Pre-index existing records for fast O(1) lookup
+            const existingRecordKeySet = new Set<string>();
+            rawRecords.forEach(r => {
+              if (r.date && r.scheduleId) {
+                existingRecordKeySet.add(`${r.date}_${r.scheduleId}`);
+              }
+              if (r.date && r.teacherId && r.day && r.lessonPeriodId && r.classId) {
+                existingRecordKeySet.add(`${r.date}_${r.teacherId}_${r.day}_${r.lessonPeriodId}_${r.classId}`);
+              }
+            });
+
+            // Cache kaldik status per date
+            const kaldikCache = new Map<string, boolean>();
+
+            for (const leave of activeTeacherLeaves) {
+              const overlapDates = rangeDates.filter(d => d >= leave.startDate && d <= leave.endDate);
+              for (const dStr of overlapDates) {
+                let isKbmDisabled = kaldikCache.get(dStr);
+                if (isKbmDisabled === undefined) {
+                  const kInfo = await this.checkKaldikStatus(dStr, filters.academicYearId, filters.semesterId);
+                  isKbmDisabled = kInfo.isKbmDisabled;
+                  kaldikCache.set(dStr, isKbmDisabled);
+                }
+
+                if (isKbmDisabled) {
+                  // Skip dates when KBM is disabled / holiday (no phantom absences)
+                  continue;
+                }
+
+                const dayName = getIndonesianDayName(dStr);
+                const teacherSchedules = allSchedules.filter(s => 
+                  s.teacherId === leave.employeeId && 
+                  (s.day || "").trim().toLowerCase() === dayName.toLowerCase()
+                );
+
+                for (const sch of teacherSchedules) {
+                  const schAny = sch as any;
+                  const schGrade = schAny.gradeLevel || normalizeGradeLevel(sch.className) || "";
+                  if (filters.classId && sch.classId !== filters.classId) continue;
+                  if (filters.gradeLevel && schGrade !== filters.gradeLevel) continue;
+                  if (filters.subjectId && sch.subjectId !== filters.subjectId) continue;
+
+                  const key1 = `${dStr}_${sch.id}`;
+                  const key2 = `${dStr}_${leave.employeeId}_${sch.day}_${sch.lessonPeriodId}_${sch.classId}`;
+
+                  if (existingRecordKeySet.has(key1) || existingRecordKeySet.has(key2)) {
+                    // Record already exists (actual check-in or substitution), do not duplicate
+                    continue;
+                  }
+
+                  // Synthesize in-memory administrative record for leave absence
+                  const syntheticLeaveRecord: TeacherTeachingAttendance = {
+                    id: `leave-auto-${leave.id}-${sch.id}-${dStr}`,
+                    scheduleId: sch.id,
+                    teacherId: leave.employeeId,
+                    teacherName: leave.employeeName,
+                    subjectId: sch.subjectId || "",
+                    subjectName: sch.subjectName || "",
+                    classId: sch.classId || "",
+                    className: sch.className || "",
+                    gradeLevel: schGrade as any,
+                    day: sch.day,
+                    date: dStr,
+                    sequence: sch.sequence || 1,
+                    lessonPeriodId: sch.lessonPeriodId || "",
+                    jp: sch.jp || "JP 1",
+                    status: "Tidak Hadir",
+                    notes: `Cuti (${leave.leaveType}): ${leave.reason || "Sedang menjalani cuti resmi"}`,
+                    isLeave: true,
+                    leaveId: leave.id,
+                    leaveType: leave.leaveType,
+                    academicYearId: sch.academicYearId || filters.academicYearId || "",
+                    semesterId: sch.semesterId || filters.semesterId || "",
+                    createdAt: new Date().toISOString()
+                  };
+
+                  rawRecords.push(syntheticLeaveRecord);
+                  existingRecordKeySet.add(key1);
+                  existingRecordKeySet.add(key2);
+                }
+              }
+            }
+          }
+        } catch (e) {
+          console.warn("[getAttendanceRecap] Warning calculating leave impacts in recap:", e);
+        }
+      }
 
       // Group by teacher with definitive JP & Pertemuan calculations (Anti-Double Counting & Zero Contamination)
       const map = new Map<string, TeacherAttendanceSummary>();
