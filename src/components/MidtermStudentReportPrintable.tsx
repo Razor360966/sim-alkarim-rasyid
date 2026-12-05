@@ -9,6 +9,8 @@ import {
 } from "../types/midtermReport.types";
 import { ERaporSettingsConfig } from "../types/eRapor.types";
 import { AppConfig } from "../config/appConfig";
+import { getFaseFromGradeLevel, normalizeSemesterLabel } from "../utils/gradeLevelHelper";
+import { safeBiodataString } from "../utils/studentBiodata.utils";
 
 export interface MidtermStudentReportPrintableProps {
   student: MidtermReportStudent;
@@ -132,6 +134,12 @@ export const MidtermStudentReportPrintable: React.FC<MidtermStudentReportPrintab
     }
     return raw ? `Semester ${raw}` : "Semester Ganjil";
   }, [context.semesterName, context.semesterId]);
+
+  const resolvedStudentName = safeBiodataString(student.studentName) || "-";
+  const resolvedNisn = safeBiodataString(student.nisn) || "-";
+  const resolvedClassName = (context.className || "-").replace(/^Kelas\s+/i, "").trim() || "-";
+  const resolvedFase = getFaseFromGradeLevel(context.gradeLevel, resolvedClassName);
+  const resolvedSemester = normalizeSemesterLabel(displaySemester);
 
   // Resolve Logos: Pondok Logo (KIRI) & School Logo (KANAN)
   const schoolLogoUrl =
@@ -413,26 +421,39 @@ export const MidtermStudentReportPrintable: React.FC<MidtermStudentReportPrintab
         </p>
       </div>
 
-      {/* 3. METADATA IDENTITAS SISWA (Hanya ditampilkan SATU kali) */}
-      <div className="w-full grid grid-cols-2 gap-x-6 gap-y-0.5 text-[10.5px] font-sans mb-2 border border-black p-1.5 px-2.5 rounded-xs bg-slate-50/40 rts-identity-block print:break-inside-avoid">
-        <div className="flex items-baseline">
-          <span className="w-32 sm:w-36 text-slate-600 font-medium shrink-0">Nama Peserta Didik</span>
-          <span className="font-bold truncate">: {student.studentName}</span>
+      {/* 3. IDENTITAS PESERTA DIDIK (FORMAT RAPOR FORMAL) */}
+      <div className="w-full mb-2 border border-black font-sans rts-identity-block print:break-inside-avoid">
+        <div className="bg-slate-100 border-b border-black px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-900">
+          IDENTITAS PESERTA DIDIK
         </div>
-        <div className="flex items-baseline">
-          <span className="w-28 sm:w-32 text-slate-600 font-medium shrink-0">Kelas / Rombel</span>
-          <span className="font-bold truncate">: {context.className}</span>
-        </div>
-        <div className="flex items-baseline">
-          <span className="w-32 sm:w-36 text-slate-600 font-medium shrink-0">NIS / NISN</span>
-          <span className="truncate">
-            : {student.nis || "-"} / {student.nisn || "-"}
-          </span>
-        </div>
-        <div className="flex items-baseline">
-          <span className="w-28 sm:w-32 text-slate-600 font-medium shrink-0">Wali Kelas</span>
-          <span className="font-semibold truncate">: {homeroomTeacherName}</span>
-        </div>
+        <table className="w-full text-[10.5px] border-collapse">
+          <tbody>
+            <tr>
+              <td className="py-0.5 pl-2.5 pr-1.5 w-[22%] font-medium text-slate-700 align-top whitespace-nowrap">Nama Peserta Didik</td>
+              <td className="py-0.5 px-1 w-2.5 font-medium text-slate-700 align-top">:</td>
+              <td className="py-0.5 pr-3 w-[38%] font-bold text-slate-900 uppercase align-top">{resolvedStudentName}</td>
+              <td className="py-0.5 pl-2 pr-1.5 w-[16%] font-medium text-slate-700 align-top whitespace-nowrap">Kelas</td>
+              <td className="py-0.5 px-1 w-2.5 font-medium text-slate-700 align-top">:</td>
+              <td className="py-0.5 pr-2.5 font-bold text-slate-900 align-top">{resolvedClassName}</td>
+            </tr>
+            <tr>
+              <td className="py-0.5 pl-2.5 pr-1.5 font-medium text-slate-700 align-top whitespace-nowrap">NISN</td>
+              <td className="py-0.5 px-1 font-medium text-slate-700 align-top">:</td>
+              <td className="py-0.5 pr-3 font-semibold text-slate-900 align-top">{resolvedNisn}</td>
+              <td className="py-0.5 pl-2 pr-1.5 font-medium text-slate-700 align-top whitespace-nowrap">Fase</td>
+              <td className="py-0.5 px-1 font-medium text-slate-700 align-top">:</td>
+              <td className="py-0.5 pr-2.5 font-bold text-slate-900 align-top">{resolvedFase}</td>
+            </tr>
+            <tr>
+              <td className="py-0.5 pl-2.5 pr-1.5 font-medium text-slate-700 align-top whitespace-nowrap">Semester</td>
+              <td className="py-0.5 px-1 font-medium text-slate-700 align-top">:</td>
+              <td className="py-0.5 pr-3 font-semibold text-slate-900 align-top">{resolvedSemester}</td>
+              <td className="py-0.5 pl-2 pr-1.5 font-medium text-slate-700 align-top whitespace-nowrap">Tahun Pelajaran</td>
+              <td className="py-0.5 px-1 font-medium text-slate-700 align-top">:</td>
+              <td className="py-0.5 pr-2.5 font-semibold text-slate-900 align-top">{displayAcademicYear}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
 
       {/* 4. TABEL NILAI */}

@@ -16,6 +16,7 @@ import { Loading } from "../components/Loading";
 import { exportToExcel, exportToPDF } from "../utils/exportUtils";
 import { sortClasses, compareClassNames, getGradeLevelWeight } from "../utils/classSorter";
 import { isStudentActive } from "../utils/studentHelper";
+import { normalizeStudentGenderCode, safeBiodataString } from "../utils/studentBiodata.utils";
 import { 
   Users, 
   Plus, 
@@ -447,16 +448,16 @@ export const Students: React.FC = () => {
   const handleEditOpen = (student: Student) => {
     setSelectedStudent(student);
     editForm.reset({
-      nis: student.nis,
-      nisn: student.nisn,
-      name: student.name,
-      gender: student.gender,
-      birthPlace: student.birthPlace,
-      birthDate: student.birthDate,
-      address: student.address,
-      status: student.status,
+      nis: safeBiodataString(student.nis),
+      nisn: safeBiodataString(student.nisn),
+      name: safeBiodataString(student.name),
+      gender: normalizeStudentGenderCode(student.gender),
+      birthPlace: safeBiodataString(student.birthPlace),
+      birthDate: safeBiodataString(student.birthDate),
+      address: safeBiodataString(student.address),
+      status: student.status || "Aktif",
       classId: student.classId || "",
-      academicYearId: student.academicYearId
+      academicYearId: student.academicYearId || ""
     });
     setIsEditOpen(true);
   };

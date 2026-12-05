@@ -1509,6 +1509,7 @@ export const eRaporService = {
   ): Promise<{
     student: Student | null;
     className: string;
+    gradeLevel: string;
     homeroomTeacherName: string;
     identity: AppConfig | null;
     generalSubjects: {
@@ -1549,6 +1550,7 @@ export const eRaporService = {
     const classDoc = await getDoc(doc(db, "classes", classId));
     const classData = classDoc.data();
     const className = classData?.name || "Kelas";
+    const gradeLevel = classData?.gradeLevel || classData?.grade || "";
     const homeroomTeacherName = classData?.homeroomTeacherName || "Wali Kelas";
 
     const verification = await this.getClassVerification(academicYearId, semesterId, classId);
@@ -1678,6 +1680,7 @@ export const eRaporService = {
     return {
       student,
       className,
+      gradeLevel,
       homeroomTeacherName,
       identity,
       generalSubjects,

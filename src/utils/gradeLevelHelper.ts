@@ -436,3 +436,71 @@ export function formsContiguousSession(
   }
   return true;
 }
+
+/**
+ * Menentukan Fase Kurikulum Merdeka berdasarkan tingkat kelas SMP (VII, VIII, IX -> Fase D).
+ * Menggunakan normalizeGradeLevel agar tidak tertukar antara VII dan VIII.
+ */
+export function getFaseFromGradeLevel(
+  gradeLevel?: string | number | null,
+  className?: string | null
+): string {
+  const fromGrade = normalizeGradeLevel(gradeLevel);
+  const resolved =
+    fromGrade !== "INVALID_GRADE_LEVEL"
+      ? fromGrade
+      : normalizeGradeLevel(className);
+
+  if (resolved === "VII" || resolved === "VIII" || resolved === "IX") {
+    return "D";
+  }
+
+  return "-";
+}
+
+/**
+ * Menormalkan label semester menjadi "Ganjil" atau "Genap" secara konsisten.
+ */
+export function normalizeSemesterLabel(
+  raw?:
+    | string
+    | { name?: string; code?: string; type?: string; semester?: string }
+    | null
+): string {
+  if (!raw) return "-";
+
+  if (typeof raw === "object") {
+    const candidate =
+      raw.type || raw.semester || raw.code || raw.name || "";
+    return normalizeSemesterLabel(candidate);
+  }
+
+  const cleaned = String(raw).trim();
+  if (!cleaned) return "-";
+
+  const lower = cleaned.toLowerCase();
+  if (
+    lower === "s1" ||
+    lower === "1" ||
+    lower === "sem-1" ||
+    lower === "sem_1" ||
+    lower.includes("ganjil") ||
+    /\bsemester\s*1\b/i.test(lower)
+  ) {
+    return "Ganjil";
+  }
+
+  if (
+    lower === "s2" ||
+    lower === "2" ||
+    lower === "sem-2" ||
+    lower === "sem_2" ||
+    lower.includes("genap") ||
+    /\bsemester\s*2\b/i.test(lower)
+  ) {
+    return "Genap";
+  }
+
+  return cleaned.replace(/^semester\s+/i, "").trim() || "-";
+}
+

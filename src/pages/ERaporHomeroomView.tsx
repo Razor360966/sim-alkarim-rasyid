@@ -8,6 +8,7 @@ import { studentService } from "../services/studentService";
 import { eRaporService } from "../services/eRapor.service";
 import { AcademicYear, Semester, Class, Student } from "../types";
 import { isStudentActive } from "../utils/studentHelper";
+import { normalizeSemesterLabel } from "../utils/gradeLevelHelper";
 import {
   ERaporSubjectCompleteness,
   ERaporClassVerification,
@@ -274,6 +275,7 @@ export default function ERaporHomeroomView() {
     try {
       const currentYearObj = academicYears.find((y) => y.id === selectedAcademicYearId);
       const currentSemObj = semesters.find((s) => s.id === selectedSemesterId);
+      const currentClassObj = classes.find((c) => c.id === selectedClassId);
 
       const [rData, printSettingsConfig] = await Promise.all([
         eRaporService.getReportCardDataForStudent(
@@ -287,8 +289,9 @@ export default function ERaporHomeroomView() {
 
       setPrintData({
         ...rData,
-        academicYear: currentYearObj?.year || "2024/2025",
-        semester: currentSemObj?.type || "Ganjil",
+        gradeLevel: rData.gradeLevel || currentClassObj?.gradeLevel || "",
+        academicYear: currentYearObj?.year || currentYearObj?.name || "2025/2026",
+        semester: normalizeSemesterLabel(currentSemObj),
         printConfig: printSettingsConfig
       });
     } catch (e) {
@@ -734,6 +737,7 @@ export default function ERaporHomeroomView() {
                 <ERaporPrintable
                   student={printData.student}
                   className={printData.className}
+                  gradeLevel={printData.gradeLevel}
                   homeroomTeacherName={printData.homeroomTeacherName}
                   identity={printData.identity}
                   academicYear={printData.academicYear}

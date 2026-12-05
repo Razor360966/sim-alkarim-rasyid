@@ -27,8 +27,30 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const toast = useCallback((message: string, type: ToastType = "success") => {
+    let safeMessage = "";
+    let safeType: ToastType = type;
+
+    if (typeof message === "string") {
+      safeMessage = message;
+    } else if (message && typeof message === "object") {
+      const obj = message as Record<string, unknown>;
+      const title = typeof obj.title === "string" ? obj.title : "";
+      const description = typeof obj.description === "string" ? obj.description : "";
+      safeMessage = [title, description].filter(Boolean).join(": ") || "Notifikasi sistem";
+      if (
+        obj.type === "success" ||
+        obj.type === "error" ||
+        obj.type === "info" ||
+        obj.type === "warning"
+      ) {
+        safeType = obj.type;
+      }
+    } else if (message !== null && message !== undefined) {
+      safeMessage = String(message);
+    }
+
     const id = Math.random().toString(36).substring(2, 9);
-    setToasts((prev) => [...prev, { id, message, type }]);
+    setToasts((prev) => [...prev, { id, message: safeMessage, type: safeType }]);
 
     // Auto remove after 4 seconds
     setTimeout(() => {

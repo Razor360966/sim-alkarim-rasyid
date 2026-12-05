@@ -153,6 +153,38 @@ service cloud.firestore {
       );
     }
 
+    function isHomeroomOfClass(classId) {
+      let classPath = /databases/$(database)/documents/classes/$(classId);
+      return isAuthenticated() &&
+        classId is string &&
+        classId.size() > 0 &&
+        exists(classPath) &&
+        (
+          (
+            get(classPath).data.get('homeroomTeacherId', '') is string &&
+            get(classPath).data.get('homeroomTeacherId', '').size() > 0 &&
+            (
+              get(classPath).data.get('homeroomTeacherId', '') == request.auth.uid ||
+              (hasUserDoc() && (
+                get(classPath).data.get('homeroomTeacherId', '') == getUserTeacherId() ||
+                get(classPath).data.get('homeroomTeacherId', '') == getUserData().get('userId', '')
+              ))
+            )
+          ) ||
+          (
+            get(classPath).data.get('waliKelasId', '') is string &&
+            get(classPath).data.get('waliKelasId', '').size() > 0 &&
+            (
+              get(classPath).data.get('waliKelasId', '') == request.auth.uid ||
+              (hasUserDoc() && (
+                get(classPath).data.get('waliKelasId', '') == getUserTeacherId() ||
+                get(classPath).data.get('waliKelasId', '') == getUserData().get('userId', '')
+              ))
+            )
+          )
+        );
+    }
+
     // =========================================================================
     // 1. USERS & ACCESS CONTROL (IMMUTABLE PRIVILEGES)
     // =========================================================================
@@ -303,7 +335,21 @@ service cloud.firestore {
 
     match /students/{docId} {
       allow read: if isAuthenticated();
-      allow write: if isAdminOrOperator();
+      allow create, delete: if isAdminOrOperator();
+      allow update: if isAdminOrOperator() || (
+        isAuthenticated() &&
+        ('classId' in resource.data) &&
+        isHomeroomOfClass(resource.data.classId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'nis', 'nisn', 'gender', 'birthPlace', 'birthDate',
+          'address', 'nik', 'religion', 'fatherName', 'motherName',
+          'guardianName', 'parentPhone', 'village', 'district', 'city',
+          'province', 'photoUrl'
+        ]) &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() >= 1 &&
+        request.resource.data.name.size() <= 200
+      );
     }
 
     match /teacher_assignments/{assignmentId} {

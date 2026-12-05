@@ -2,6 +2,8 @@ import React from "react";
 import { Student } from "../types";
 import { AppConfig } from "../config/appConfig";
 import { ERaporClassVerification, ERaporExtracurricularAssessment, ERaporSettingsConfig } from "../types/eRapor.types";
+import { getFaseFromGradeLevel, normalizeSemesterLabel } from "../utils/gradeLevelHelper";
+import { safeBiodataString } from "../utils/studentBiodata.utils";
 
 interface SubjectWithScore {
   subjectName: string;
@@ -19,6 +21,8 @@ interface SubjectWithScore {
 interface ERaporPrintableProps {
   student: Student | null;
   className: string;
+  gradeLevel?: string;
+  fase?: string;
   homeroomTeacherName: string;
   identity: AppConfig | null;
   academicYear: string;
@@ -37,6 +41,8 @@ interface ERaporPrintableProps {
 export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
   student,
   className,
+  gradeLevel,
+  fase,
   homeroomTeacherName,
   identity,
   academicYear,
@@ -104,6 +110,13 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
   const showUmum = reportType === "ALL" || reportType === "UMUM";
   const showPondok = reportType === "ALL" || reportType === "PONDOK";
   const showEkskul = reportType === "ALL" || reportType === "EKSKUL";
+
+  const resolvedStudentName = safeBiodataString(student.name) || "-";
+  const resolvedNisn = safeBiodataString(student.nisn) || "-";
+  const resolvedClassName = (className || safeBiodataString(student.className) || "-").replace(/^Kelas\s+/i, "").trim() || "-";
+  const resolvedFase = fase || getFaseFromGradeLevel(gradeLevel, resolvedClassName);
+  const resolvedSemester = normalizeSemesterLabel(semester);
+  const resolvedAcademicYear = (academicYear || "-").trim() || "-";
 
   return (
     <div className="space-y-4">
@@ -203,28 +216,43 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
               : "LAPORAN HASIL BELAJAR (e-RAPOR)"}
           </h1>
           <p className="text-xs font-semibold mt-1">
-            Tahun Ajaran {academicYear} – Semester {semester}
+            Tahun Pelajaran {resolvedAcademicYear} – Semester {resolvedSemester}
           </p>
         </div>
 
-      {/* 3. METADATA SISWA */}
-      <div className="grid grid-cols-2 gap-x-8 gap-y-1.5 text-xs font-sans mb-6 border border-black p-3.5 rounded-lg bg-slate-50/50">
-        <div>
-          <span className="font-semibold text-slate-600">Nama Peserta Didik:</span>{" "}
-          <span className="font-bold">{student.name}</span>
+      {/* 3. IDENTITAS PESERTA DIDIK (FORMAT RAPOR FORMAL) */}
+      <div className="mb-6 border border-black font-sans print:break-inside-avoid">
+        <div className="bg-slate-100 border-b border-black px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-900">
+          IDENTITAS PESERTA DIDIK
         </div>
-        <div>
-          <span className="font-semibold text-slate-600">Kelas:</span>{" "}
-          <span className="font-bold">{className}</span>
-        </div>
-        <div>
-          <span className="font-semibold text-slate-600">NIS / NISN:</span>{" "}
-          <span>{student.nis || "-"} / {student.nisn || "-"}</span>
-        </div>
-        <div>
-          <span className="font-semibold text-slate-600">Wali Kelas:</span>{" "}
-          <span className="font-bold">{homeroomTeacherName}</span>
-        </div>
+        <table className="w-full text-xs border-collapse">
+          <tbody>
+            <tr>
+              <td className="py-1.5 pl-3 pr-2 w-[23%] font-medium text-slate-700 align-top">Nama Peserta Didik</td>
+              <td className="py-1.5 px-1 w-3 font-medium text-slate-700 align-top">:</td>
+              <td className="py-1.5 pr-4 w-[35%] font-bold text-slate-900 uppercase align-top">{resolvedStudentName}</td>
+              <td className="py-1.5 pl-2 pr-2 w-[17%] font-medium text-slate-700 align-top">Kelas</td>
+              <td className="py-1.5 px-1 w-3 font-medium text-slate-700 align-top">:</td>
+              <td className="py-1.5 pr-3 font-bold text-slate-900 align-top">{resolvedClassName}</td>
+            </tr>
+            <tr>
+              <td className="py-1.5 pl-3 pr-2 font-medium text-slate-700 align-top">NISN</td>
+              <td className="py-1.5 px-1 font-medium text-slate-700 align-top">:</td>
+              <td className="py-1.5 pr-4 font-semibold text-slate-900 align-top">{resolvedNisn}</td>
+              <td className="py-1.5 pl-2 pr-2 font-medium text-slate-700 align-top">Fase</td>
+              <td className="py-1.5 px-1 font-medium text-slate-700 align-top">:</td>
+              <td className="py-1.5 pr-3 font-bold text-slate-900 align-top">{resolvedFase}</td>
+            </tr>
+            <tr>
+              <td className="py-1.5 pl-3 pr-2 font-medium text-slate-700 align-top">Semester</td>
+              <td className="py-1.5 px-1 font-medium text-slate-700 align-top">:</td>
+              <td className="py-1.5 pr-4 font-semibold text-slate-900 align-top">{resolvedSemester}</td>
+              <td className="py-1.5 pl-2 pr-2 font-medium text-slate-700 align-top">Tahun Pelajaran</td>
+              <td className="py-1.5 px-1 font-medium text-slate-700 align-top">:</td>
+              <td className="py-1.5 pr-3 font-semibold text-slate-900 align-top">{resolvedAcademicYear}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
 
       {/* 4. TABEL CAPAIAN HASIL BELAJAR UMUM */}

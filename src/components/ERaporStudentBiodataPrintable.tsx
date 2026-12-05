@@ -1,5 +1,6 @@
 import React from "react";
 import { Student } from "../types";
+import { formatStudentGenderLabel, safeBiodataString } from "../utils/studentBiodata.utils";
 
 interface ERaporStudentBiodataPrintableProps {
   students: Student[];
@@ -45,7 +46,28 @@ export const ERaporStudentBiodataPrintable: React.FC<ERaporStudentBiodataPrintab
         }
       `}</style>
 
-      {students.map((student, idx) => (
+      {students.map((student, idx) => {
+        const safeName = safeBiodataString(student.name);
+        const safeNis = safeBiodataString(student.nis);
+        const safeNisn = safeBiodataString(student.nisn);
+        const safeNik = safeBiodataString(student.nik);
+        const safeGenderRaw = safeBiodataString(student.gender);
+        const safeGenderLabel = safeGenderRaw ? formatStudentGenderLabel(student.gender) : "";
+        const safeBirthPlace = safeBiodataString(student.birthPlace);
+        const safeBirthDate = safeBiodataString(student.birthDate);
+        const safeReligion = safeBiodataString(student.religion);
+        const safeFatherName = safeBiodataString(student.fatherName);
+        const safeMotherName = safeBiodataString(student.motherName);
+        const safeGuardianName = safeBiodataString(student.guardianName);
+        const safeParentPhone = safeBiodataString(student.parentPhone);
+        const safeAddress = safeBiodataString(student.address);
+        const safeVillage = safeBiodataString(student.village);
+        const safeDistrict = safeBiodataString(student.district);
+        const safeCity = safeBiodataString(student.city);
+        const safeProvince = safeBiodataString(student.province);
+        const safePhotoUrl = safeBiodataString(student.photoUrl);
+
+        return (
         <div
           key={student.id || idx}
           className="biodata-page-break bg-white text-black font-serif p-6 max-w-4xl mx-auto border border-slate-300 print:border-none my-4 print:my-0 shadow-sm print:shadow-none min-h-[90vh] flex flex-col justify-between"
@@ -67,17 +89,17 @@ export const ERaporStudentBiodataPrintable: React.FC<ERaporStudentBiodataPrintab
             {/* Top Row: Photo & Fast Identity Badge */}
             <div className="flex justify-between items-start gap-6 mb-6">
               <div className="flex-1 font-sans text-xs space-y-1 bg-slate-50 dark:bg-zinc-900/50 p-3 rounded border border-slate-200">
-                <p><span className="font-semibold text-slate-600">Nama Siswa</span> : <strong className="text-slate-900 font-bold uppercase">{student.name}</strong></p>
-                <p><span className="font-semibold text-slate-600">NIS / NISN</span> : <strong>{student.nis || "-"} / {student.nisn || "-"}</strong></p>
-                <p><span className="font-semibold text-slate-600">Kelas</span> : <strong>{className || student.className || "-"}</strong></p>
+                <p><span className="font-semibold text-slate-600">Nama Siswa</span> : <strong className="text-slate-900 font-bold uppercase">{safeName}</strong></p>
+                <p><span className="font-semibold text-slate-600">NIS / NISN</span> : <strong>{safeNis || "-"} / {safeNisn || "-"}</strong></p>
+                <p><span className="font-semibold text-slate-600">Kelas</span> : <strong>{className || safeBiodataString(student.className) || "-"}</strong></p>
               </div>
 
               {/* Student Photo Placeholder / Image */}
               <div className="w-28 h-36 border-2 border-slate-400 dark:border-zinc-700 bg-slate-100 dark:bg-zinc-800 flex items-center justify-center text-center p-2 rounded shadow-inner flex-shrink-0">
-                {student.photoUrl ? (
+                {safePhotoUrl ? (
                   <img
-                    src={student.photoUrl}
-                    alt={student.name}
+                    src={safePhotoUrl}
+                    alt={safeName}
                     className="w-full h-full object-cover rounded-sm"
                   />
                 ) : (
@@ -100,34 +122,34 @@ export const ERaporStudentBiodataPrintable: React.FC<ERaporStudentBiodataPrintab
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 w-8 font-bold">1.</td>
                     <td className="py-1.5 px-2 w-48 font-medium text-slate-700">Nama Lengkap Siswa</td>
-                    <td className="py-1.5 px-2 font-bold uppercase">{student.name}</td>
+                    <td className="py-1.5 px-2 font-bold uppercase">{safeName}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">2.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">Nomor Induk Siswa (NIS)</td>
-                    <td className="py-1.5 px-2">{student.nis || <span className="text-slate-400 italic">Belum diisi</span>}</td>
+                    <td className="py-1.5 px-2">{safeNis || <span className="text-slate-400 italic">Belum diisi</span>}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">3.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">NISN</td>
-                    <td className="py-1.5 px-2">{student.nisn || <span className="text-slate-400 italic">Belum diisi</span>}</td>
+                    <td className="py-1.5 px-2">{safeNisn || <span className="text-slate-400 italic">Belum diisi</span>}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">4.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">NIK (Nomor Induk Kependudukan)</td>
-                    <td className="py-1.5 px-2">{student.nik || <span className="text-slate-400 italic">Belum diisi</span>}</td>
+                    <td className="py-1.5 px-2">{safeNik || <span className="text-slate-400 italic">Belum diisi</span>}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">5.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">Jenis Kelamin</td>
-                    <td className="py-1.5 px-2">{student.gender || <span className="text-slate-400 italic">Belum diisi</span>}</td>
+                    <td className="py-1.5 px-2">{safeGenderLabel || <span className="text-slate-400 italic">Belum diisi</span>}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">6.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">Tempat, Tanggal Lahir</td>
                     <td className="py-1.5 px-2">
-                      {student.birthPlace || student.birthDate ? (
-                        `${student.birthPlace || "-"}, ${student.birthDate || "-"}`
+                      {safeBirthPlace || safeBirthDate ? (
+                        `${safeBirthPlace || "-"}, ${safeBirthDate || "-"}`
                       ) : (
                         <span className="text-slate-400 italic">Belum diisi</span>
                       )}
@@ -136,7 +158,7 @@ export const ERaporStudentBiodataPrintable: React.FC<ERaporStudentBiodataPrintab
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">7.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">Agama</td>
-                    <td className="py-1.5 px-2">{student.religion || "Islam"}</td>
+                    <td className="py-1.5 px-2">{safeReligion || "Islam"}</td>
                   </tr>
                 </tbody>
               </table>
@@ -153,22 +175,22 @@ export const ERaporStudentBiodataPrintable: React.FC<ERaporStudentBiodataPrintab
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 w-8 font-bold">1.</td>
                     <td className="py-1.5 px-2 w-48 font-medium text-slate-700">Nama Ayah Kandung</td>
-                    <td className="py-1.5 px-2">{student.fatherName || <span className="text-slate-400 italic">Belum diisi</span>}</td>
+                    <td className="py-1.5 px-2">{safeFatherName || <span className="text-slate-400 italic">Belum diisi</span>}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">2.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">Nama Ibu Kandung</td>
-                    <td className="py-1.5 px-2">{student.motherName || <span className="text-slate-400 italic">Belum diisi</span>}</td>
+                    <td className="py-1.5 px-2">{safeMotherName || <span className="text-slate-400 italic">Belum diisi</span>}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">3.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">Nama Wali (jika ada)</td>
-                    <td className="py-1.5 px-2">{student.guardianName || "-"}</td>
+                    <td className="py-1.5 px-2">{safeGuardianName || "-"}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">4.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">No. Kontak HP Orang Tua/Wali</td>
-                    <td className="py-1.5 px-2">{student.parentPhone || <span className="text-slate-400 italic">Belum diisi</span>}</td>
+                    <td className="py-1.5 px-2">{safeParentPhone || <span className="text-slate-400 italic">Belum diisi</span>}</td>
                   </tr>
                 </tbody>
               </table>
@@ -185,27 +207,27 @@ export const ERaporStudentBiodataPrintable: React.FC<ERaporStudentBiodataPrintab
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 w-8 font-bold">1.</td>
                     <td className="py-1.5 px-2 w-48 font-medium text-slate-700">Alamat Jalan / RT / RW</td>
-                    <td className="py-1.5 px-2">{student.address || <span className="text-slate-400 italic">Belum diisi</span>}</td>
+                    <td className="py-1.5 px-2">{safeAddress || <span className="text-slate-400 italic">Belum diisi</span>}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">2.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">Desa / Kelurahan</td>
-                    <td className="py-1.5 px-2">{student.village || "-"}</td>
+                    <td className="py-1.5 px-2">{safeVillage || "-"}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">3.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">Kecamatan</td>
-                    <td className="py-1.5 px-2">{student.district || "-"}</td>
+                    <td className="py-1.5 px-2">{safeDistrict || "-"}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">4.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">Kabupaten / Kota</td>
-                    <td className="py-1.5 px-2">{student.city || "-"}</td>
+                    <td className="py-1.5 px-2">{safeCity || "-"}</td>
                   </tr>
                   <tr className="border-b border-slate-200">
                     <td className="py-1.5 px-2 font-bold">5.</td>
                     <td className="py-1.5 px-2 font-medium text-slate-700">Provinsi</td>
-                    <td className="py-1.5 px-2">{student.province || "-"}</td>
+                    <td className="py-1.5 px-2">{safeProvince || "-"}</td>
                   </tr>
                 </tbody>
               </table>
@@ -218,7 +240,7 @@ export const ERaporStudentBiodataPrintable: React.FC<ERaporStudentBiodataPrintab
               <p>Mengetahui,</p>
               <p className="font-semibold mb-16">Orang Tua / Wali Siswa</p>
               <p className="font-bold underline">
-                ( {student.fatherName || student.motherName || student.guardianName || "...................................."} )
+                ( {safeFatherName || safeMotherName || safeGuardianName || "...................................."} )
               </p>
             </div>
 
@@ -243,7 +265,8 @@ export const ERaporStudentBiodataPrintable: React.FC<ERaporStudentBiodataPrintab
             </div>
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 };

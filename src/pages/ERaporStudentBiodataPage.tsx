@@ -13,8 +13,11 @@ import { isStudentActive } from "../utils/studentHelper";
 import { ERaporSettingsConfig } from "../types/eRapor.types";
 import {
   calculateStudentBiodataCompleteness,
-  StudentBiodataCompletenessResult
+  formatStudentGenderLabel,
+  normalizeStudentGenderCode,
+  safeBiodataString
 } from "../utils/studentBiodata.utils";
+import { normalizeSemesterLabel } from "../utils/gradeLevelHelper";
 import { ERaporCoverPrintable } from "../components/ERaporCoverPrintable";
 import { ERaporStudentBiodataPrintable } from "../components/ERaporStudentBiodataPrintable";
 import {
@@ -40,7 +43,7 @@ import {
 } from "lucide-react";
 
 export default function ERaporStudentBiodataPage() {
-  const { user } = useAuth();
+  const { user, activeRole } = useAuth();
   const { toast } = useToast();
 
   // Filters State
@@ -83,17 +86,25 @@ export default function ERaporStudentBiodataPage() {
   const [showIncompleteWarningModal, setShowIncompleteWarningModal] = useState<boolean>(false);
   const [pendingPrintAction, setPendingPrintAction] = useState<"COVER" | "BIODATA" | null>(null);
 
-  // Read Access Check
+  // Read Access Check (selaras dengan HomeroomRouteGuard)
   const isAdminOrKurikulum = useMemo(() => {
-    const r = (user?.role || "").toLowerCase();
+    const privileged = [
+      "admin",
+      "pimpinan",
+      "kepala sekolah",
+      "wakil kepala sekolah",
+      "operator",
+      "kurikulum",
+      "wakakur",
+      "ketua yayasan"
+    ];
+    const currentRole = (activeRole || user?.role || "").toLowerCase();
+    const userRoles = user?.roles || (user?.role ? [user.role] : []);
     return (
-      r === "admin" ||
-      r === "pimpinan" ||
-      r === "kepala sekolah" ||
-      r === "wakil kepala sekolah" ||
-      r === "operator"
+      privileged.some((p) => currentRole.includes(p)) ||
+      userRoles.some((r) => privileged.some((p) => r.toLowerCase().includes(p)))
     );
-  }, [user]);
+  }, [user, activeRole]);
 
   // Homeroom class identification via canonical identity matching (SIMAK — E-RAPOR MENU RBAC-2)
   const assignedHomeroomClass = useMemo(() => {
@@ -148,11 +159,7 @@ export default function ERaporStudentBiodataPage() {
         }
       } catch (e) {
         console.error("Error initializing student biodata page:", e);
-        toast({
-          title: "Gagal Memuat Data",
-          description: "Terjadi kesalahan saat memuat master data.",
-          type: "error"
-        });
+        toast("Gagal memuat master data biodata siswa.", "error");
       } finally {
         setIsLoading(false);
       }
@@ -225,9 +232,9 @@ export default function ERaporStudentBiodataPage() {
     const term = searchTerm.toLowerCase();
     return studentCompletenessList.filter(
       (item) =>
-        item.student.name.toLowerCase().includes(term) ||
-        (item.student.nis && item.student.nis.toLowerCase().includes(term)) ||
-        (item.student.nisn && item.student.nisn.toLowerCase().includes(term))
+        safeBiodataString(item.student.name).toLowerCase().includes(term) ||
+        safeBiodataString(item.student.nis).toLowerCase().includes(term) ||
+        safeBiodataString(item.student.nisn).toLowerCase().includes(term)
     );
   }, [studentCompletenessList, searchTerm]);
 
@@ -252,63 +259,83 @@ export default function ERaporStudentBiodataPage() {
     return students.filter((s) => s.id === printStudentId);
   }, [students, printStudentId]);
 
+  // Helper to prepare sanitized editable Student object
+  const openEditStudent = (student: Student) => {
+    setEditingStudent({
+      ...student,
+      name: safeBiodataString(student.name),
+      nis: safeBiodataString(student.nis),
+      nisn: safeBiodataString(student.nisn),
+      gender: normalizeStudentGenderCode(student.gender),
+      birthPlace: safeBiodataString(student.birthPlace),
+      birthDate: safeBiodataString(student.birthDate),
+      address: safeBiodataString(student.address),
+      nik: safeBiodataString(student.nik),
+      religion: safeBiodataString(student.religion) || "Islam",
+      fatherName: safeBiodataString(student.fatherName),
+      motherName: safeBiodataString(student.motherName),
+      guardianName: safeBiodataString(student.guardianName),
+      parentPhone: safeBiodataString(student.parentPhone),
+      village: safeBiodataString(student.village),
+      district: safeBiodataString(student.district),
+      city: safeBiodataString(student.city),
+      province: safeBiodataString(student.province),
+      photoUrl: safeBiodataString(student.photoUrl)
+    });
+    setActiveTab("EDIT");
+  };
+
   // Save Student Edit Form
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStudent) return;
 
-    if (!editingStudent.name.trim()) {
-      toast({
-        title: "Peringatan",
-        description: "Nama siswa tidak boleh kosong.",
-        type: "error"
-      });
+    const cleanName = safeBiodataString(editingStudent.name).trim();
+    if (!cleanName) {
+      toast("Nama siswa tidak boleh kosong.", "error");
       return;
     }
 
+    const cleanPayload: Partial<Student> = {
+      name: cleanName,
+      nis: safeBiodataString(editingStudent.nis).trim(),
+      nisn: safeBiodataString(editingStudent.nisn).trim(),
+      gender: normalizeStudentGenderCode(editingStudent.gender),
+      birthPlace: safeBiodataString(editingStudent.birthPlace).trim(),
+      birthDate: safeBiodataString(editingStudent.birthDate).trim(),
+      address: safeBiodataString(editingStudent.address).trim(),
+      nik: safeBiodataString(editingStudent.nik).trim(),
+      religion: safeBiodataString(editingStudent.religion).trim() || "Islam",
+      fatherName: safeBiodataString(editingStudent.fatherName).trim(),
+      motherName: safeBiodataString(editingStudent.motherName).trim(),
+      guardianName: safeBiodataString(editingStudent.guardianName).trim(),
+      parentPhone: safeBiodataString(editingStudent.parentPhone).trim(),
+      village: safeBiodataString(editingStudent.village).trim(),
+      district: safeBiodataString(editingStudent.district).trim(),
+      city: safeBiodataString(editingStudent.city).trim(),
+      province: safeBiodataString(editingStudent.province).trim(),
+      photoUrl: safeBiodataString(editingStudent.photoUrl).trim()
+    };
+
     setIsSaving(true);
     try {
-      await studentService.updateStudent(editingStudent.id, {
-        name: editingStudent.name,
-        nis: editingStudent.nis || "",
-        nisn: editingStudent.nisn || "",
-        gender: editingStudent.gender,
-        birthPlace: editingStudent.birthPlace || "",
-        birthDate: editingStudent.birthDate || "",
-        address: editingStudent.address || "",
-        nik: editingStudent.nik || "",
-        religion: editingStudent.religion || "Islam",
-        fatherName: editingStudent.fatherName || "",
-        motherName: editingStudent.motherName || "",
-        guardianName: editingStudent.guardianName || "",
-        parentPhone: editingStudent.parentPhone || "",
-        village: editingStudent.village || "",
-        district: editingStudent.district || "",
-        city: editingStudent.city || "",
-        province: editingStudent.province || "",
-        photoUrl: editingStudent.photoUrl || ""
-      });
+      await studentService.updateStudent(editingStudent.id, cleanPayload);
 
       // Update local state dynamically
       setStudents((prev) =>
-        prev.map((s) => (s.id === editingStudent.id ? { ...editingStudent } : s))
+        prev.map((s) => (s.id === editingStudent.id ? { ...s, ...cleanPayload } : s))
       );
 
-      toast({
-        title: "Berhasil",
-        description: `Biodata ${editingStudent.name} berhasil diperbarui. Status kelengkapan otomatis diperbarui.`,
-        type: "success"
-      });
+      toast(
+        `Biodata ${cleanName} berhasil diperbarui. Status kelengkapan otomatis diperbarui.`,
+        "success"
+      );
 
       setEditingStudent(null);
       setActiveTab("KELENGKAPAN");
     } catch (err) {
       console.error("Gagal menyimpan biodata:", err);
-      toast({
-        title: "Gagal Menyimpan",
-        description: "Terjadi kesalahan saat menyimpan data ke server.",
-        type: "error"
-      });
+      toast("Gagal menyimpan biodata siswa ke server. Periksa hak akses atau koneksi Anda.", "error");
     } finally {
       setIsSaving(false);
     }
@@ -394,7 +421,7 @@ export default function ERaporStudentBiodataPage() {
             >
               {academicYears.map((y) => (
                 <option key={y.id} value={y.id}>
-                  {y.year}
+                  {y.name || y.year}
                 </option>
               ))}
             </select>
@@ -410,7 +437,7 @@ export default function ERaporStudentBiodataPage() {
             >
               {semesters.map((s) => (
                 <option key={s.id} value={s.id}>
-                  Semester {s.type || s.semester}
+                  {s.name || `Semester ${normalizeSemesterLabel(s)}`}
                 </option>
               ))}
             </select>
@@ -597,13 +624,13 @@ export default function ERaporStudentBiodataPage() {
                           {idx + 1}
                         </td>
                         <td className="py-3 px-4 font-bold text-slate-800 dark:text-zinc-100">
-                          {item.student.name}
+                          {safeBiodataString(item.student.name) || "-"}
                         </td>
                         <td className="py-3 px-4 text-slate-600 dark:text-zinc-400 font-mono">
-                          {item.student.nis || "-"}
+                          {safeBiodataString(item.student.nis) || "-"}
                         </td>
                         <td className="py-3 px-4 text-slate-600 dark:text-zinc-400 font-mono">
-                          {item.student.nisn || "-"}
+                          {safeBiodataString(item.student.nisn) || "-"}
                         </td>
                         <td className="py-3 px-4">
                           <span
@@ -641,10 +668,7 @@ export default function ERaporStudentBiodataPage() {
                               <Eye className="w-3.5 h-3.5" />
                             </button>
                             <button
-                              onClick={() => {
-                                setEditingStudent({ ...item.student });
-                                setActiveTab("EDIT");
-                              }}
+                              onClick={() => openEditStudent(item.student)}
                               className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg text-[11px] transition-all flex items-center gap-1"
                             >
                               <Edit3 className="w-3 h-3" />
@@ -747,14 +771,17 @@ export default function ERaporStudentBiodataPage() {
                     Jenis Kelamin *
                   </label>
                   <select
-                    value={editingStudent.gender || "Laki-laki"}
+                    value={normalizeStudentGenderCode(editingStudent.gender)}
                     onChange={(e) =>
-                      setEditingStudent({ ...editingStudent, gender: e.target.value as any })
+                      setEditingStudent({
+                        ...editingStudent,
+                        gender: normalizeStudentGenderCode(e.target.value)
+                      })
                     }
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl outline-none focus:border-indigo-500 text-slate-800 dark:text-zinc-100"
                   >
-                    <option value="Laki-laki">Laki-laki</option>
-                    <option value="Perempuan">Perempuan</option>
+                    <option value="L">Laki-laki</option>
+                    <option value="P">Perempuan</option>
                   </select>
                 </div>
 
@@ -776,7 +803,7 @@ export default function ERaporStudentBiodataPage() {
                   </label>
                   <input
                     type="date"
-                    value={editingStudent.birthDate || ""}
+                    value={safeBiodataString(editingStudent.birthDate)}
                     onChange={(e) => setEditingStudent({ ...editingStudent, birthDate: e.target.value })}
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl outline-none focus:border-indigo-500 text-slate-800 dark:text-zinc-100"
                   />
@@ -1035,8 +1062,8 @@ export default function ERaporStudentBiodataPage() {
           <ERaporCoverPrintable
             students={printStudents}
             className={currentClassObj?.name || "Kelas"}
-            academicYear={currentAcademicYearObj?.year || "2025/2026"}
-            semester={`Semester ${currentSemesterObj?.type || "Ganjil"}`}
+            academicYear={currentAcademicYearObj?.name || currentAcademicYearObj?.year || "2025/2026"}
+            semester={`Semester ${normalizeSemesterLabel(currentSemesterObj)}`}
             reportType={coverType}
             printConfig={printConfig}
             schoolIdentity={schoolIdentity}
@@ -1250,13 +1277,13 @@ export default function ERaporStudentBiodataPage() {
                   A. Identitas Peserta Didik
                 </h4>
                 <div className="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-zinc-800/50 p-3 rounded-xl">
-                  <p><span className="text-slate-500 font-semibold">Nama Lengkap:</span> <strong className="text-slate-900 dark:text-zinc-100">{detailStudent.name}</strong></p>
-                  <p><span className="text-slate-500 font-semibold">NIS:</span> {detailStudent.nis || <span className="text-slate-400 italic">Belum diisi</span>}</p>
-                  <p><span className="text-slate-500 font-semibold">NISN:</span> {detailStudent.nisn || <span className="text-slate-400 italic">Belum diisi</span>}</p>
-                  <p><span className="text-slate-500 font-semibold">NIK:</span> {detailStudent.nik || <span className="text-slate-400 italic">Belum diisi</span>}</p>
-                  <p><span className="text-slate-500 font-semibold">Jenis Kelamin:</span> {detailStudent.gender || "-"}</p>
-                  <p><span className="text-slate-500 font-semibold">Tempat/Tgl Lahir:</span> {detailStudent.birthPlace || detailStudent.birthDate ? `${detailStudent.birthPlace || "-"}, ${detailStudent.birthDate || "-"}` : <span className="text-slate-400 italic">Belum diisi</span>}</p>
-                  <p><span className="text-slate-500 font-semibold">Agama:</span> {detailStudent.religion || "Islam"}</p>
+                  <p><span className="text-slate-500 font-semibold">Nama Lengkap:</span> <strong className="text-slate-900 dark:text-zinc-100">{safeBiodataString(detailStudent.name) || "-"}</strong></p>
+                  <p><span className="text-slate-500 font-semibold">NIS:</span> {safeBiodataString(detailStudent.nis) || <span className="text-slate-400 italic">Belum diisi</span>}</p>
+                  <p><span className="text-slate-500 font-semibold">NISN:</span> {safeBiodataString(detailStudent.nisn) || <span className="text-slate-400 italic">Belum diisi</span>}</p>
+                  <p><span className="text-slate-500 font-semibold">NIK:</span> {safeBiodataString(detailStudent.nik) || <span className="text-slate-400 italic">Belum diisi</span>}</p>
+                  <p><span className="text-slate-500 font-semibold">Jenis Kelamin:</span> {formatStudentGenderLabel(detailStudent.gender)}</p>
+                  <p><span className="text-slate-500 font-semibold">Tempat/Tgl Lahir:</span> {safeBiodataString(detailStudent.birthPlace) || safeBiodataString(detailStudent.birthDate) ? `${safeBiodataString(detailStudent.birthPlace) || "-"}, ${safeBiodataString(detailStudent.birthDate) || "-"}` : <span className="text-slate-400 italic">Belum diisi</span>}</p>
+                  <p><span className="text-slate-500 font-semibold">Agama:</span> {safeBiodataString(detailStudent.religion) || "Islam"}</p>
                 </div>
               </div>
 
@@ -1266,10 +1293,10 @@ export default function ERaporStudentBiodataPage() {
                   B. Data Orang Tua / Wali
                 </h4>
                 <div className="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-zinc-800/50 p-3 rounded-xl">
-                  <p><span className="text-slate-500 font-semibold">Nama Ayah:</span> {detailStudent.fatherName || <span className="text-slate-400 italic">Belum diisi</span>}</p>
-                  <p><span className="text-slate-500 font-semibold">Nama Ibu:</span> {detailStudent.motherName || <span className="text-slate-400 italic">Belum diisi</span>}</p>
-                  <p><span className="text-slate-500 font-semibold">Nama Wali:</span> {detailStudent.guardianName || "-"}</p>
-                  <p><span className="text-slate-500 font-semibold">Kontak HP:</span> {detailStudent.parentPhone || <span className="text-slate-400 italic">Belum diisi</span>}</p>
+                  <p><span className="text-slate-500 font-semibold">Nama Ayah:</span> {safeBiodataString(detailStudent.fatherName) || <span className="text-slate-400 italic">Belum diisi</span>}</p>
+                  <p><span className="text-slate-500 font-semibold">Nama Ibu:</span> {safeBiodataString(detailStudent.motherName) || <span className="text-slate-400 italic">Belum diisi</span>}</p>
+                  <p><span className="text-slate-500 font-semibold">Nama Wali:</span> {safeBiodataString(detailStudent.guardianName) || "-"}</p>
+                  <p><span className="text-slate-500 font-semibold">Kontak HP:</span> {safeBiodataString(detailStudent.parentPhone) || <span className="text-slate-400 italic">Belum diisi</span>}</p>
                 </div>
               </div>
 
@@ -1279,11 +1306,11 @@ export default function ERaporStudentBiodataPage() {
                   C. Alamat Tempat Tinggal
                 </h4>
                 <div className="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-zinc-800/50 p-3 rounded-xl">
-                  <p className="col-span-2"><span className="text-slate-500 font-semibold">Alamat Jalan:</span> {detailStudent.address || <span className="text-slate-400 italic">Belum diisi</span>}</p>
-                  <p><span className="text-slate-500 font-semibold">Desa / Kelurahan:</span> {detailStudent.village || "-"}</p>
-                  <p><span className="text-slate-500 font-semibold">Kecamatan:</span> {detailStudent.district || "-"}</p>
-                  <p><span className="text-slate-500 font-semibold">Kabupaten / Kota:</span> {detailStudent.city || "-"}</p>
-                  <p><span className="text-slate-500 font-semibold">Provinsi:</span> {detailStudent.province || "-"}</p>
+                  <p className="col-span-2"><span className="text-slate-500 font-semibold">Alamat Jalan:</span> {safeBiodataString(detailStudent.address) || <span className="text-slate-400 italic">Belum diisi</span>}</p>
+                  <p><span className="text-slate-500 font-semibold">Desa / Kelurahan:</span> {safeBiodataString(detailStudent.village) || "-"}</p>
+                  <p><span className="text-slate-500 font-semibold">Kecamatan:</span> {safeBiodataString(detailStudent.district) || "-"}</p>
+                  <p><span className="text-slate-500 font-semibold">Kabupaten / Kota:</span> {safeBiodataString(detailStudent.city) || "-"}</p>
+                  <p><span className="text-slate-500 font-semibold">Provinsi:</span> {safeBiodataString(detailStudent.province) || "-"}</p>
                 </div>
               </div>
             </div>
@@ -1291,9 +1318,8 @@ export default function ERaporStudentBiodataPage() {
             <div className="flex justify-end gap-3 pt-3 border-t border-slate-200 dark:border-zinc-800">
               <button
                 onClick={() => {
-                  setEditingStudent({ ...detailStudent });
+                  openEditStudent(detailStudent);
                   setDetailStudent(null);
-                  setActiveTab("EDIT");
                 }}
                 className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition-all flex items-center gap-1.5"
               >
