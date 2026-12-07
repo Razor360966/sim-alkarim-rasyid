@@ -12,7 +12,8 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return isAuthenticated() && (
-        request.auth.token.email == "razor6155@gmail.com"
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == "razor6155@gmail.com"
       );
     }
 
@@ -25,15 +26,15 @@ service cloud.firestore {
     }
 
     function getUserRole() {
-      return hasUserDoc() ? getUserData().role : "";
+      return (hasUserDoc() && getUserData().get('role', '') is string) ? getUserData().get('role', '') : "";
     }
 
     function getUserRoles() {
-      return (hasUserDoc() && ('roles' in getUserData())) ? getUserData().roles : [];
+      return (hasUserDoc() && getUserData().get('roles', []) is list) ? getUserData().get('roles', []) : [];
     }
 
     function getUserTeacherId() {
-      return (hasUserDoc() && ('teacherId' in getUserData())) ? getUserData().teacherId : "";
+      return (hasUserDoc() && getUserData().get('teacherId', '') is string) ? getUserData().get('teacherId', '') : "";
     }
 
     function isAdminOrOperator() {
@@ -153,56 +154,106 @@ service cloud.firestore {
       );
     }
 
-    function isHomeroomOfClass(classId) {
-      let classPath = /databases/$(database)/documents/classes/$(classId);
-      return isAuthenticated() &&
-        classId is string &&
-        classId.size() > 0 &&
-        exists(classPath) &&
-        (
-          (
-            get(classPath).data.get('homeroomTeacherId', '') is string &&
-            get(classPath).data.get('homeroomTeacherId', '').size() > 0 &&
-            (
-              get(classPath).data.get('homeroomTeacherId', '') == request.auth.uid ||
-              (hasUserDoc() && (
-                get(classPath).data.get('homeroomTeacherId', '') == getUserTeacherId() ||
-                get(classPath).data.get('homeroomTeacherId', '') == getUserData().get('userId', '')
-              ))
-            )
-          ) ||
-          (
-            get(classPath).data.get('waliKelasId', '') is string &&
-            get(classPath).data.get('waliKelasId', '').size() > 0 &&
-            (
-              get(classPath).data.get('waliKelasId', '') == request.auth.uid ||
-              (hasUserDoc() && (
-                get(classPath).data.get('waliKelasId', '') == getUserTeacherId() ||
-                get(classPath).data.get('waliKelasId', '') == getUserData().get('userId', '')
-              ))
-            )
-          )
-        );
+    function isTeacherEmailMatch(teacherDocId) {
+      return teacherDocId is string &&
+        teacherDocId.size() > 0 &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/teachers/$(teacherDocId)) &&
+        get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('email', '') is string &&
+        get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('email', '').lower() == request.auth.token.email.lower();
     }
 
-    function isGuruRole() {
-      return isAuthenticated() && hasUserDoc() && (
-        getUserRole() in ['guru', 'Guru', 'GURU', 'guru halaqoh', 'Guru Halaqoh', 'guru_halaqoh'] ||
-        getUserRoles().hasAny(['guru', 'Guru', 'GURU', 'guru halaqoh', 'Guru Halaqoh', 'guru_halaqoh'])
+    function isHomeroomMatched(classId) {
+      let cls = get(/databases/$(database)/documents/classes/$(classId)).data;
+      let hrId = cls.get('homeroomTeacherId', '');
+      let wkId = cls.get('waliKelasId', '');
+      let tid = getUserTeacherId();
+      let uidField = (hasUserDoc() && getUserData().get('userId', '') is string) ? getUserData().get('userId', '') : '';
+      return (
+        hrId is string && hrId.size() > 0 && (
+          hrId == request.auth.uid ||
+          (tid != '' && hrId == tid) ||
+          (uidField != '' && hrId == uidField) ||
+          isTeacherEmailMatch(hrId)
+        )
+      ) || (
+        wkId is string && wkId.size() > 0 && (
+          wkId == request.auth.uid ||
+          (tid != '' && wkId == tid) ||
+          (uidField != '' && wkId == uidField) ||
+          isTeacherEmailMatch(wkId)
+        )
       );
     }
 
+    function isHomeroomOfClass(classId) {
+      return isAuthenticated() &&
+        classId is string &&
+        classId.size() > 0 &&
+        exists(/databases/$(database)/documents/classes/$(classId)) &&
+        isHomeroomMatched(classId);
+    }
+
+    function isUserDocGuru() {
+      let u = getUserData();
+      let r = (u.get('role', '') is string) ? u.get('role', '').lower() : '';
+      let rs = (u.get('roles', []) is list) ? u.get('roles', []) : [];
+      return r in ['guru', 'guru halaqoh', 'guru_halaqoh', 'musrif', 'wali kelas', 'wali_kelas', 'walikelas'] ||
+        rs.hasAny([
+          'guru', 'Guru', 'GURU',
+          'guru halaqoh', 'Guru Halaqoh', 'guru_halaqoh',
+          'musrif', 'Musrif', 'MUSRIF',
+          'wali kelas', 'Wali Kelas', 'wali_kelas', 'walikelas'
+        ]);
+    }
+
+    function isGuruRole() {
+      return isAuthenticated() && hasUserDoc() && isUserDocGuru();
+    }
+
+    function isUserDocPrivilegedRapor() {
+      let u = getUserData();
+      let r = (u.get('role', '') is string) ? u.get('role', '').lower() : '';
+      let rs = (u.get('roles', []) is list) ? u.get('roles', []) : [];
+      return u.get('isAdmin', false) == true ||
+        u.get('isSuperadmin', false) == true ||
+        r in [
+          'admin', 'operator', 'kepala sekolah', 'kepala_sekolah',
+          'wakil kepala sekolah', 'wakil_kepala_sekolah',
+          'wakakur', 'waka kurikulum', 'waka_kurikulum', 'wakakurikulum', 'kurikulum',
+          'wakasis', 'wakasarpras', 'tata usaha', 'tata_usaha',
+          'ketua yayasan', 'ketua_yayasan', 'pimpinan', 'yayasan'
+        ] ||
+        rs.hasAny([
+          'admin', 'Admin', 'ADMIN',
+          'operator', 'Operator', 'OPERATOR',
+          'kepala sekolah', 'Kepala Sekolah', 'KEPALA SEKOLAH', 'kepala_sekolah',
+          'wakil kepala sekolah', 'Wakil Kepala Sekolah', 'WAKIL KEPALA SEKOLAH', 'wakil_kepala_sekolah',
+          'wakakur', 'Wakakur', 'WAKAKUR',
+          'waka kurikulum', 'Waka Kurikulum', 'WAKA KURIKULUM', 'waka_kurikulum',
+          'wakakurikulum', 'Wakakurikulum', 'WAKAKURIKULUM',
+          'kurikulum', 'Kurikulum', 'KURIKULUM',
+          'wakasis', 'Wakasis', 'wakasarpras', 'Wakasarpras',
+          'tata usaha', 'Tata Usaha', 'tata_usaha',
+          'ketua yayasan', 'Ketua Yayasan', 'ketua_yayasan',
+          'pimpinan', 'Pimpinan', 'yayasan'
+        ]);
+    }
+
     function isPrivilegedRapor() {
-      return isAdminOrOperator() || isCurriculumStaff() || isLeadershipOrEvaluator();
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        (hasUserDoc() && isUserDocPrivilegedRapor())
+      );
     }
 
     function isTeacherFieldOwner(data) {
+      let tid = getUserTeacherId();
+      let uidField = (hasUserDoc() && getUserData().get('userId', '') is string) ? getUserData().get('userId', '') : '';
       return isAuthenticated() && (
         data.get('teacherId', '') == request.auth.uid ||
-        (hasUserDoc() && (
-          (getUserTeacherId() != '' && data.get('teacherId', '') == getUserTeacherId()) ||
-          (getUserData().get('userId', '') != '' && data.get('teacherId', '') == getUserData().get('userId', ''))
-        ))
+        (tid != '' && data.get('teacherId', '') == tid) ||
+        (uidField != '' && data.get('teacherId', '') == uidField)
       );
     }
 
@@ -216,6 +267,8 @@ service cloud.firestore {
 
     function isSubjectTeacherAssigned(ayId, semId, subId, clsId) {
       let assignPath = /databases/$(database)/documents/teacher_assignments/$(ayId + '_' + semId + '_' + subId + '_' + clsId);
+      let tid = getUserTeacherId();
+      let uidField = (hasUserDoc() && getUserData().get('userId', '') is string) ? getUserData().get('userId', '') : '';
       return isAuthenticated() &&
         ayId is string && ayId.size() > 0 &&
         semId is string && semId.size() > 0 &&
@@ -224,10 +277,9 @@ service cloud.firestore {
         hasExplicitAssignedTeacher(ayId, semId, subId, clsId) &&
         (
           get(assignPath).data.get('teacherId', '') == request.auth.uid ||
-          (hasUserDoc() && (
-            (getUserTeacherId() != '' && get(assignPath).data.get('teacherId', '') == getUserTeacherId()) ||
-            (getUserData().get('userId', '') != '' && get(assignPath).data.get('teacherId', '') == getUserData().get('userId', ''))
-          ))
+          (tid != '' && get(assignPath).data.get('teacherId', '') == tid) ||
+          (uidField != '' && get(assignPath).data.get('teacherId', '') == uidField) ||
+          isTeacherEmailMatch(get(assignPath).data.get('teacherId', ''))
         );
     }
 
@@ -888,15 +940,10 @@ service cloud.firestore {
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId) ||
         (
           isGuruRole() &&
-          isSubjectTeacherAssigned(
-            resource.data.academicYearId,
-            resource.data.semesterId,
-            resource.data.subjectId,
-            resource.data.classId
-          )
+          resource.data.classId is string &&
+          resource.data.classId.size() > 0
         )
       );
       allow create, update: if isAuthenticated() && (
@@ -953,15 +1000,10 @@ service cloud.firestore {
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId) ||
         (
           isGuruRole() &&
-          isSubjectTeacherAssigned(
-            resource.data.academicYearId,
-            resource.data.semesterId,
-            resource.data.subjectId,
-            resource.data.classId
-          )
+          resource.data.classId is string &&
+          resource.data.classId.size() > 0
         )
       );
       allow create, update: if isAuthenticated() && (
@@ -1018,15 +1060,10 @@ service cloud.firestore {
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId) ||
         (
           isGuruRole() &&
-          isSubjectTeacherAssigned(
-            resource.data.academicYearId,
-            resource.data.semesterId,
-            resource.data.subjectId,
-            resource.data.classId
-          )
+          resource.data.classId is string &&
+          resource.data.classId.size() > 0
         )
       );
       allow create, update: if isAuthenticated() && (
@@ -1073,7 +1110,6 @@ service cloud.firestore {
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId) ||
         isGuruRole()
       );
       allow create, update: if isAuthenticated() && (
@@ -1116,7 +1152,11 @@ service cloud.firestore {
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId)
+        (
+          isGuruRole() &&
+          resource.data.classId is string &&
+          resource.data.classId.size() > 0
+        )
       );
       allow create, update: if isAuthenticated() && (
         isPrivilegedRapor() ||
@@ -1138,7 +1178,11 @@ service cloud.firestore {
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId)
+        (
+          isGuruRole() &&
+          resource.data.classId is string &&
+          resource.data.classId.size() > 0
+        )
       );
       allow create, update: if isAuthenticated() && (
         isPrivilegedRapor() ||
@@ -1152,10 +1196,19 @@ service cloud.firestore {
     }
 
     match /e_rapor_grade_change_requests/{docId} {
-      allow read: if isAuthenticated() && (
+      allow get: if isAuthenticated() && (
+        resource == null ||
         isPrivilegedRapor() ||
         isHomeroomOfClass(resource.data.classId) ||
         isTeacherFieldOwner(resource.data)
+      );
+      allow list: if isAuthenticated() && (
+        isPrivilegedRapor() ||
+        (
+          isGuruRole() &&
+          resource.data.classId is string &&
+          resource.data.classId.size() > 0
+        )
       );
       allow create: if isAuthenticated() && (isPrivilegedRapor() || isGuruRole());
       allow update: if isAuthenticated() && (

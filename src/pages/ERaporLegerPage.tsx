@@ -148,7 +148,7 @@ export default function ERaporLegerPage() {
               ? scoped.allowedClasses.find(c => c.id === assignedClass.id || c.classId === assignedClass.id)
               : scoped.allowedClasses[0];
             const target = preferred || scoped.allowedClasses[0];
-            setSelectedClassId(target.classId || target.id);
+            setSelectedClassId(target.id || target.classId);
           } else {
             setSelectedClassId("");
           }
@@ -177,7 +177,7 @@ export default function ERaporLegerPage() {
               c => taughtClassIds.has(c.id) || (c.classId && taughtClassIds.has(c.classId))
             );
             setClasses(scopedTeacherClasses);
-            setSelectedClassId(scopedTeacherClasses[0]?.classId || scopedTeacherClasses[0]?.id || "");
+            setSelectedClassId(scopedTeacherClasses[0]?.id || scopedTeacherClasses[0]?.classId || "");
 
             const schedSubIds = taughtScheds.map(s => s.subjectId);
             const assignSubIds = taughtAssigns.map(a => a.subjectId);
@@ -193,7 +193,7 @@ export default function ERaporLegerPage() {
             }
           } else {
             setClasses(activeClasses);
-            const initialClassId = activeClasses[0]?.classId || activeClasses[0]?.id || "";
+            const initialClassId = activeClasses[0]?.id || activeClasses[0]?.classId || "";
             setSelectedClassId(initialClassId);
             setTeacherAllowedSubjectIds(null);
           }
