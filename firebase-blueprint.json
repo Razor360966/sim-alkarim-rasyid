@@ -223,6 +223,31 @@
         "status": { "type": "string", "enum": ["DRAFT", "TERVERIFIKASI", "LOCKED"] }
       },
       "required": ["academicYearId", "semesterId", "classId", "status"]
+    },
+    "ActiveTeacherAssignmentPointer": {
+      "title": "ActiveTeacherAssignmentPointer",
+      "description": "Pointer penugasan guru aktif per kombinasi tahun ajaran, semester, mapel, dan kelas untuk verifikasi deterministik Firestore Security Rules",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "assignmentId": { "type": "string" },
+        "academicYearId": { "type": "string" },
+        "semesterId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "classId": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "effectiveFrom": { "type": "string" },
+        "effectiveUntil": { "type": "string" },
+        "pendingAssignmentId": { "type": "string" },
+        "pendingTeacherId": { "type": "string" },
+        "pendingTeacherName": { "type": "string" },
+        "pendingEffectiveFrom": { "type": "string" },
+        "pendingEffectiveUntil": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "assignmentId", "academicYearId", "semesterId", "subjectId", "classId", "isActive"]
     }
   },
   "firestore": {
@@ -297,6 +322,10 @@
     "e_rapor_class_verifications": {
       "schema": "ERaporClassVerification",
       "description": "Koleksi status verifikasi/penguncian e-Rapor oleh Wali Kelas"
+    },
+    "active_teacher_assignments": {
+      "schema": "ActiveTeacherAssignmentPointer",
+      "description": "Koleksi pointer penugasan guru pengampu aktif deterministik yang disinkronkan dari teacher_assignments"
     }
   }
 }

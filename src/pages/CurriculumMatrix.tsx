@@ -603,6 +603,22 @@ export const CurriculumMatrixPage: React.FC = () => {
     enabled: !!selectedYearId && !!selectedSemesterId
   });
 
+  const syncedPointersPeriodRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!selectedYearId || !selectedSemesterId || !user?.uid) return;
+    if ((teacherAssignments as TeacherAssignment[]).length === 0) return;
+    const key = `${selectedYearId}_${selectedSemesterId}`;
+    if (syncedPointersPeriodRef.current.has(key)) return;
+    syncedPointersPeriodRef.current.add(key);
+    teacherAssignmentService
+      .syncActiveTeacherAssignmentPointers(selectedYearId, selectedSemesterId, user.uid)
+      .catch((err) => {
+        console.warn("Pointer backfill skipped:", err);
+        syncedPointersPeriodRef.current.delete(key);
+      });
+  }, [selectedYearId, selectedSemesterId, teacherAssignments, user?.uid]);
+
   const [isSyncing, setIsSyncing] = useState(false);
   const handleSyncAssignmentsFromMatrix = async () => {
     if (!selectedYearId || !selectedSemesterId) {
@@ -618,6 +634,11 @@ export const CurriculumMatrixPage: React.FC = () => {
         matrixItems as CurriculumMatrix[],
         user?.uid,
         user?.displayName || user?.email || "Admin"
+      );
+      await teacherAssignmentService.syncActiveTeacherAssignmentPointers(
+        selectedYearId,
+        selectedSemesterId,
+        user?.uid || "system"
       );
       await refetchTeacherAssignments();
       toast(
@@ -963,7 +984,7 @@ export const CurriculumMatrixPage: React.FC = () => {
           teacherId,
           teacherName,
           isActive: true,
-          effectiveFrom: effectiveFrom || new Date().toISOString().split("T")[0],
+          effectiveFrom: effectiveFrom || getTodayDateString(),
           notes: notes || `Penugasan kelas ${cls.name} via Matriks Kurikulum`
         },
         user.uid,

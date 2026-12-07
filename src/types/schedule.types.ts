@@ -20,6 +20,30 @@ export interface TeacherAssignment {
   isActive?: boolean;
 }
 
+export interface ActiveTeacherAssignmentPointer {
+  id: string;
+  assignmentId: string;
+  academicYearId: string;
+  semesterId: string;
+  subjectId: string;
+  subjectName?: string;
+  classId: string;
+  className?: string;
+  gradeLevel?: "VII" | "VIII" | "IX";
+  teacherId: string;
+  teacherName: string;
+  effectiveFrom: string | null;
+  effectiveUntil: string | null;
+  pendingAssignmentId?: string | null;
+  pendingTeacherId?: string | null;
+  pendingTeacherName?: string | null;
+  pendingEffectiveFrom?: string | null;
+  pendingEffectiveUntil?: string | null;
+  isActive: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 export interface Schedule {
   id?: string; // Firestore Document ID
   academicYearId: string;

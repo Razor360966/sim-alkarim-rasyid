@@ -122,12 +122,40 @@ service cloud.firestore {
       );
     }
 
+    function getUserUidField() {
+      return (hasUserDoc() && getUserData().get('userId', '') is string) ? getUserData().get('userId', '') : '';
+    }
+
+    function sanitizeIdPart(val) {
+      return val
+        .replace('[^a-zA-Z0-9_-]+', '-')
+        .replace('-+', '-')
+        .replace('^[-_]+', '')
+        .replace('[-_]+$', '');
+    }
+
+    function currentWibDateString() {
+      let wib = request.time + duration.time(7, 0, 0);
+      let months = ['00', '01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'];
+      let days = ['00', '01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31'];
+      return string(wib.year()) + '-' + months[wib.month()] + '-' + days[wib.day()];
+    }
+
+    function isDateWindowActive(effFrom, effUntil, todayStr) {
+      return (!(effFrom is string) || effFrom.size() == 0 || todayStr >= effFrom) &&
+        (!(effUntil is string) || effUntil.size() == 0 || todayStr <= effUntil);
+    }
+
     function isClassVerificationLocked(ayId, semId, clsId) {
-      let verifPath = /databases/$(database)/documents/e_rapor_class_verifications/$(ayId + '_' + semId + '_' + clsId);
-      return exists(verifPath) && (
-        get(verifPath).data.status == 'LOCKED' || 
-        get(verifPath).data.status == 'TERVERIFIKASI'
-      );
+      let safeKey = sanitizeIdPart(ayId) + '_' + sanitizeIdPart(semId) + '_' + sanitizeIdPart(clsId);
+      let verifPath = /databases/$(database)/documents/e_rapor_class_verifications/$(safeKey);
+      return ayId is string && ayId.size() > 0 &&
+        semId is string && semId.size() > 0 &&
+        clsId is string && clsId.size() > 0 &&
+        exists(verifPath) && (
+          get(verifPath).data.status == 'LOCKED' ||
+          get(verifPath).data.status == 'TERVERIFIKASI'
+        );
     }
 
     function canManageLeave() {
@@ -157,6 +185,7 @@ service cloud.firestore {
     function isTeacherEmailMatch(teacherDocId) {
       return teacherDocId is string &&
         teacherDocId.size() > 0 &&
+        teacherDocId.matches('^[^/]+$') &&
         request.auth.token.email is string &&
         exists(/databases/$(database)/documents/teachers/$(teacherDocId)) &&
         get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('email', '') is string &&
@@ -247,39 +276,85 @@ service cloud.firestore {
       );
     }
 
-    function isTeacherFieldOwner(data) {
+    function matchesCurrentAuthTeacher(targetTeacherId) {
       let tid = getUserTeacherId();
-      let uidField = (hasUserDoc() && getUserData().get('userId', '') is string) ? getUserData().get('userId', '') : '';
-      return isAuthenticated() && (
-        data.get('teacherId', '') == request.auth.uid ||
-        (tid != '' && data.get('teacherId', '') == tid) ||
-        (uidField != '' && data.get('teacherId', '') == uidField)
-      );
+      let uidField = getUserUidField();
+      return isAuthenticated() &&
+        targetTeacherId is string &&
+        targetTeacherId.size() > 0 && (
+          targetTeacherId == request.auth.uid ||
+          (tid != '' && targetTeacherId == tid) ||
+          (uidField != '' && targetTeacherId == uidField) ||
+          isTeacherEmailMatch(targetTeacherId)
+        );
+    }
+
+    function isTeacherFieldOwner(data) {
+      return isAuthenticated() && matchesCurrentAuthTeacher(data.get('teacherId', ''));
+    }
+
+    function activeAssignmentBaseId(ayId, semId, subId, clsId) {
+      return sanitizeIdPart(ayId) + '_' + sanitizeIdPart(semId) + '_' + sanitizeIdPart(subId) + '_' + sanitizeIdPart(clsId);
+    }
+
+    function activeAssignmentPath(ayId, semId, subId, clsId) {
+      return /databases/$(database)/documents/active_teacher_assignments/$(activeAssignmentBaseId(ayId, semId, subId, clsId));
+    }
+
+    function legacyAssignmentPath(ayId, semId, subId, clsId) {
+      return /databases/$(database)/documents/teacher_assignments/$(activeAssignmentBaseId(ayId, semId, subId, clsId));
     }
 
     function hasExplicitAssignedTeacher(ayId, semId, subId, clsId) {
-      let assignPath = /databases/$(database)/documents/teacher_assignments/$(ayId + '_' + semId + '_' + subId + '_' + clsId);
-      return exists(assignPath) &&
-        get(assignPath).data.get('isActive', true) != false &&
-        get(assignPath).data.get('teacherId', '') is string &&
-        get(assignPath).data.get('teacherId', '').size() > 0;
+      let ptrPath = activeAssignmentPath(ayId, semId, subId, clsId);
+      let legPath = legacyAssignmentPath(ayId, semId, subId, clsId);
+      return ayId is string && ayId.size() > 0 &&
+        semId is string && semId.size() > 0 &&
+        subId is string && subId.size() > 0 &&
+        clsId is string && clsId.size() > 0 && (
+          (
+            exists(ptrPath) && (
+              get(ptrPath).data.get('isActive', true) == false ||
+              (get(ptrPath).data.get('teacherId', '') is string && get(ptrPath).data.get('teacherId', '').size() > 0) ||
+              (get(ptrPath).data.get('pendingTeacherId', '') is string && get(ptrPath).data.get('pendingTeacherId', '').size() > 0)
+            )
+          ) || (
+            !exists(ptrPath) &&
+            exists(legPath) && (
+              get(legPath).data.get('isActive', true) == false ||
+              (get(legPath).data.get('teacherId', '') is string && get(legPath).data.get('teacherId', '').size() > 0)
+            )
+          )
+        );
     }
 
     function isSubjectTeacherAssigned(ayId, semId, subId, clsId) {
-      let assignPath = /databases/$(database)/documents/teacher_assignments/$(ayId + '_' + semId + '_' + subId + '_' + clsId);
-      let tid = getUserTeacherId();
-      let uidField = (hasUserDoc() && getUserData().get('userId', '') is string) ? getUserData().get('userId', '') : '';
+      let ptrPath = activeAssignmentPath(ayId, semId, subId, clsId);
+      let legPath = legacyAssignmentPath(ayId, semId, subId, clsId);
+      let today = currentWibDateString();
       return isAuthenticated() &&
         ayId is string && ayId.size() > 0 &&
         semId is string && semId.size() > 0 &&
         subId is string && subId.size() > 0 &&
-        clsId is string && clsId.size() > 0 &&
-        hasExplicitAssignedTeacher(ayId, semId, subId, clsId) &&
-        (
-          get(assignPath).data.get('teacherId', '') == request.auth.uid ||
-          (tid != '' && get(assignPath).data.get('teacherId', '') == tid) ||
-          (uidField != '' && get(assignPath).data.get('teacherId', '') == uidField) ||
-          isTeacherEmailMatch(get(assignPath).data.get('teacherId', ''))
+        clsId is string && clsId.size() > 0 && (
+          (
+            exists(ptrPath) &&
+            get(ptrPath).data.get('isActive', true) != false && (
+              (
+                matchesCurrentAuthTeacher(get(ptrPath).data.get('teacherId', '')) &&
+                isDateWindowActive(get(ptrPath).data.get('effectiveFrom', ''), get(ptrPath).data.get('effectiveUntil', ''), today)
+              ) || (
+                matchesCurrentAuthTeacher(get(ptrPath).data.get('pendingTeacherId', '')) &&
+                isDateWindowActive(get(ptrPath).data.get('pendingEffectiveFrom', ''), get(ptrPath).data.get('pendingEffectiveUntil', ''), today)
+              )
+            )
+          ) || (
+            !exists(ptrPath) &&
+            exists(legPath) &&
+            get(legPath).data.get('isActive', true) != false &&
+            matchesCurrentAuthTeacher(get(legPath).data.get('teacherId', '')) &&
+            isDateWindowActive(get(legPath).data.get('effectiveFrom', ''), get(legPath).data.get('effectiveUntil', ''), today)
+          )
         );
     }
 
@@ -452,7 +527,12 @@ service cloud.firestore {
 
     match /teacher_assignments/{assignmentId} {
       allow read: if isAuthenticated();
-      allow write: if isAdminOrOperator();
+      allow write: if isAdminOrOperator() || isCurriculumStaff();
+    }
+
+    match /active_teacher_assignments/{assignmentId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdminOrOperator() || isCurriculumStaff();
     }
 
     match /academic_calendar/{docId} {
@@ -928,12 +1008,20 @@ service cloud.firestore {
         isHomeroomOfClass(resource.data.classId) ||
         (
           isGuruRole() && (
-            isTeacherFieldOwner(resource.data) ||
             isSubjectTeacherAssigned(
               resource.data.academicYearId,
               resource.data.semesterId,
               resource.data.subjectId,
               resource.data.classId
+            ) ||
+            (
+              !hasExplicitAssignedTeacher(
+                resource.data.academicYearId,
+                resource.data.semesterId,
+                resource.data.subjectId,
+                resource.data.classId
+              ) &&
+              isTeacherFieldOwner(resource.data)
             )
           )
         )
@@ -941,9 +1029,29 @@ service cloud.firestore {
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
         (
-          isGuruRole() &&
           resource.data.classId is string &&
-          resource.data.classId.size() > 0
+          resource.data.classId.size() > 0 && (
+            isHomeroomOfClass(resource.data.classId) ||
+            (
+              isGuruRole() && (
+                isSubjectTeacherAssigned(
+                  resource.data.academicYearId,
+                  resource.data.semesterId,
+                  resource.data.subjectId,
+                  resource.data.classId
+                ) ||
+                (
+                  !hasExplicitAssignedTeacher(
+                    resource.data.academicYearId,
+                    resource.data.semesterId,
+                    resource.data.subjectId,
+                    resource.data.classId
+                  ) &&
+                  isTeacherFieldOwner(resource.data)
+                )
+              )
+            )
+          )
         )
       );
       allow create, update: if isAuthenticated() && (
@@ -973,7 +1081,8 @@ service cloud.firestore {
                 request.resource.data.subjectId,
                 request.resource.data.classId
               ) &&
-              isTeacherFieldOwner(request.resource.data)
+              isTeacherFieldOwner(request.resource.data) &&
+              (resource == null || isTeacherFieldOwner(resource.data))
             )
           )
         )
@@ -988,12 +1097,20 @@ service cloud.firestore {
         isHomeroomOfClass(resource.data.classId) ||
         (
           isGuruRole() && (
-            isTeacherFieldOwner(resource.data) ||
             isSubjectTeacherAssigned(
               resource.data.academicYearId,
               resource.data.semesterId,
               resource.data.subjectId,
               resource.data.classId
+            ) ||
+            (
+              !hasExplicitAssignedTeacher(
+                resource.data.academicYearId,
+                resource.data.semesterId,
+                resource.data.subjectId,
+                resource.data.classId
+              ) &&
+              isTeacherFieldOwner(resource.data)
             )
           )
         )
@@ -1001,9 +1118,29 @@ service cloud.firestore {
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
         (
-          isGuruRole() &&
           resource.data.classId is string &&
-          resource.data.classId.size() > 0
+          resource.data.classId.size() > 0 && (
+            isHomeroomOfClass(resource.data.classId) ||
+            (
+              isGuruRole() && (
+                isSubjectTeacherAssigned(
+                  resource.data.academicYearId,
+                  resource.data.semesterId,
+                  resource.data.subjectId,
+                  resource.data.classId
+                ) ||
+                (
+                  !hasExplicitAssignedTeacher(
+                    resource.data.academicYearId,
+                    resource.data.semesterId,
+                    resource.data.subjectId,
+                    resource.data.classId
+                  ) &&
+                  isTeacherFieldOwner(resource.data)
+                )
+              )
+            )
+          )
         )
       );
       allow create, update: if isAuthenticated() && (
@@ -1033,7 +1170,8 @@ service cloud.firestore {
                 request.resource.data.subjectId,
                 request.resource.data.classId
               ) &&
-              isTeacherFieldOwner(request.resource.data)
+              isTeacherFieldOwner(request.resource.data) &&
+              (resource == null || isTeacherFieldOwner(resource.data))
             )
           )
         )
@@ -1048,12 +1186,20 @@ service cloud.firestore {
         isHomeroomOfClass(resource.data.classId) ||
         (
           isGuruRole() && (
-            isTeacherFieldOwner(resource.data) ||
             isSubjectTeacherAssigned(
               resource.data.academicYearId,
               resource.data.semesterId,
               resource.data.subjectId,
               resource.data.classId
+            ) ||
+            (
+              !hasExplicitAssignedTeacher(
+                resource.data.academicYearId,
+                resource.data.semesterId,
+                resource.data.subjectId,
+                resource.data.classId
+              ) &&
+              isTeacherFieldOwner(resource.data)
             )
           )
         )
@@ -1061,9 +1207,29 @@ service cloud.firestore {
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
         (
-          isGuruRole() &&
           resource.data.classId is string &&
-          resource.data.classId.size() > 0
+          resource.data.classId.size() > 0 && (
+            isHomeroomOfClass(resource.data.classId) ||
+            (
+              isGuruRole() && (
+                isSubjectTeacherAssigned(
+                  resource.data.academicYearId,
+                  resource.data.semesterId,
+                  resource.data.subjectId,
+                  resource.data.classId
+                ) ||
+                (
+                  !hasExplicitAssignedTeacher(
+                    resource.data.academicYearId,
+                    resource.data.semesterId,
+                    resource.data.subjectId,
+                    resource.data.classId
+                  ) &&
+                  isTeacherFieldOwner(resource.data)
+                )
+              )
+            )
+          )
         )
       );
       allow create, update: if isAuthenticated() && (
@@ -1093,7 +1259,8 @@ service cloud.firestore {
                 request.resource.data.subjectId,
                 request.resource.data.classId
               ) &&
-              isTeacherFieldOwner(request.resource.data)
+              isTeacherFieldOwner(request.resource.data) &&
+              (resource == null || isTeacherFieldOwner(resource.data))
             )
           )
         )

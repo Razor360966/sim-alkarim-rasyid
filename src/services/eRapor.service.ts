@@ -44,6 +44,14 @@ import { studentService } from "./studentService";
 import { subjectService } from "./subjectService";
 import { teacherAssignmentService } from "./teacherAssignment.service";
 import { getSubjectGroupType, isSubjectReportVisible } from "../utils/subjectHelper";
+import {
+  sanitizeDocIdPart,
+  buildPondokSchemeDocId,
+  buildPondokAssessmentDocId,
+  buildClassVerificationDocId
+} from "../utils/docIdHelper";
+
+export { buildPondokSchemeDocId, buildPondokAssessmentDocId, buildClassVerificationDocId };
 
 const COLLECTION_TPS = "e_rapor_tps";
 const COLLECTION_ASSESSMENTS = "e_rapor_assessments";
@@ -56,23 +64,15 @@ const COLLECTION_AUDIT_LOGS = "e_rapor_audit_logs";
 const COLLECTION_HISTORICAL_ASSESSMENTS = "e_rapor_historical_assessments";
 const COLLECTION_HISTORICAL_AUDIT_LOGS = "e_rapor_historical_audit_logs";
 
-export function buildPondokSchemeDocId(
-  academicYearId: string,
-  semesterId: string,
-  classId: string,
-  subjectId: string
-): string {
-  return `${academicYearId}_${semesterId}_${classId}_${subjectId}`.replace(/[\/\s]+/g, "_");
-}
-
-export function buildPondokAssessmentDocId(
-  academicYearId: string,
-  semesterId: string,
-  classId: string,
-  subjectId: string,
-  studentId: string
-): string {
-  return `${academicYearId}_${semesterId}_${classId}_${subjectId}_${studentId}`.replace(/[\/\s]+/g, "_");
+function isPermissionDeniedError(error: any): boolean {
+  const code = String(error?.code || "").toLowerCase();
+  const msg = String(error?.message || "").toLowerCase();
+  return (
+    code === "permission-denied" ||
+    code.includes("permission-denied") ||
+    msg.includes("missing or insufficient permissions") ||
+    msg.includes("permission-denied")
+  );
 }
 
 export function validatePondokScheme(scheme: Partial<ERaporPondokScheme>): void {
@@ -713,21 +713,45 @@ export const eRaporService = {
     classId: string,
     subjectId: string
   ): Promise<ERaporPondokScheme | null> {
+    if (!academicYearId || !semesterId || !classId || !subjectId) {
+      throw new Error("Parameter Tahun Ajaran, Semester, Kelas, dan Mata Pelajaran wajib diisi.");
+    }
+
+    const docId = buildPondokSchemeDocId(academicYearId, semesterId, classId, subjectId);
+    const legacyDocId = `${academicYearId}_${semesterId}_${classId}_${subjectId}`.replace(/[\/\s]+/g, "_");
+
     try {
-      const docId = buildPondokSchemeDocId(academicYearId, semesterId, classId, subjectId);
       const docRef = doc(db, COLLECTION_PONDOK_SCHEMES, docId);
       const snap = await getDoc(docRef);
-      if (!snap.exists()) return null;
-      return { id: snap.id, ...snap.data() } as ERaporPondokScheme;
-    } catch (error) {
-      console.error("Error fetching Pondok scheme:", error);
+      if (snap.exists()) {
+        return { id: snap.id, ...snap.data() } as ERaporPondokScheme;
+      }
+
+      if (legacyDocId !== docId && !legacyDocId.includes("/")) {
+        const legacyRef = doc(db, COLLECTION_PONDOK_SCHEMES, legacyDocId);
+        const legacySnap = await getDoc(legacyRef);
+        if (legacySnap.exists()) {
+          return { id: legacySnap.id, ...legacySnap.data() } as ERaporPondokScheme;
+        }
+      }
+
       return null;
+    } catch (error: any) {
+      console.error("Error fetching Pondok scheme:", error);
+      if (isPermissionDeniedError(error)) {
+        throw new Error(
+          "Akses ditolak (Missing or insufficient permissions) saat membaca skema penilaian Pondok. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini."
+        );
+      }
+      throw error instanceof Error
+        ? error
+        : new Error("Gagal membaca skema penilaian Pondok dari database.");
     }
   },
 
   async savePondokScheme(
     schemeData: Omit<ERaporPondokScheme, "id" | "createdAt" | "updatedAt"> & { id?: string },
-    currentUserId: string = "system",
+    _currentUserId: string = "system",
     currentUserName: string = "Guru"
   ): Promise<ERaporPondokScheme> {
     validatePondokScheme(schemeData);
@@ -749,15 +773,28 @@ export const eRaporService = {
       schemeData.subjectId
     );
     const docRef = doc(db, COLLECTION_PONDOK_SCHEMES, docId);
-    const existingSnap = await getDoc(docRef);
-    const nowStr = new Date().toISOString();
 
-    const createdAt = existingSnap.exists()
-      ? (existingSnap.data().createdAt || nowStr)
-      : nowStr;
-    const createdBy = existingSnap.exists()
-      ? (existingSnap.data().createdBy || currentUserName)
-      : currentUserName;
+    let existingData: Record<string, any> | null = null;
+    try {
+      const existingSnap = await getDoc(docRef);
+      if (existingSnap.exists()) {
+        existingData = existingSnap.data();
+      }
+    } catch (error: any) {
+      console.error("Error checking existing Pondok scheme before save:", error);
+      if (isPermissionDeniedError(error)) {
+        throw new Error(
+          "Akses ditolak (Missing or insufficient permissions): Anda tidak memiliki izin untuk mengakses atau mengubah skema penilaian Pondok ini."
+        );
+      }
+      throw error instanceof Error
+        ? error
+        : new Error("Gagal memeriksa skema penilaian Pondok yang ada.");
+    }
+
+    const nowStr = new Date().toISOString();
+    const createdAt = existingData?.createdAt || nowStr;
+    const createdBy = existingData?.createdBy || currentUserName;
 
     const payload: ERaporPondokScheme = {
       id: docId,
@@ -782,8 +819,20 @@ export const eRaporService = {
       updatedBy: currentUserName,
     };
 
-    await setDoc(docRef, payload, { merge: true });
-    return payload;
+    try {
+      await setDoc(docRef, payload, { merge: true });
+      return payload;
+    } catch (error: any) {
+      console.error("Error saving Pondok scheme:", error);
+      if (isPermissionDeniedError(error)) {
+        throw new Error(
+          "Akses ditolak (Missing or insufficient permissions) saat menyimpan skema penilaian Pondok. Pastikan Anda ditugaskan sebagai guru pengampu aktif pada periode berjalan dan rapor kelas belum dikunci."
+        );
+      }
+      throw error instanceof Error
+        ? error
+        : new Error("Gagal menyimpan skema penilaian Pondok.");
+    }
   },
 
   async getPondokAssessmentsForClassSubject(
@@ -807,8 +856,13 @@ export const eRaporService = {
         results.push({ id: d.id, ...d.data() } as ERaporPondokAssessment);
       });
       return results;
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error fetching Pondok assessments:", error);
+      if (isPermissionDeniedError(error)) {
+        throw new Error(
+          "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai Pondok."
+        );
+      }
       return [];
     }
   },
@@ -974,11 +1028,18 @@ export const eRaporService = {
   // ----------------------------------------------------
   async getClassVerification(academicYearId: string, semesterId: string, classId: string): Promise<ERaporClassVerification | null> {
     try {
-      const docId = `${academicYearId}_${semesterId}_${classId}`;
+      const docId = buildClassVerificationDocId(academicYearId, semesterId, classId);
       const docRef = doc(db, COLLECTION_VERIFICATIONS, docId);
       const snap = await getDoc(docRef);
       if (snap.exists()) {
         return { id: snap.id, ...snap.data() } as ERaporClassVerification;
+      }
+      const legacyId = `${academicYearId}_${semesterId}_${classId}`;
+      if (legacyId !== docId && !legacyId.includes("/")) {
+        const legacySnap = await getDoc(doc(db, COLLECTION_VERIFICATIONS, legacyId));
+        if (legacySnap.exists()) {
+          return { id: legacySnap.id, ...legacySnap.data() } as ERaporClassVerification;
+        }
       }
       return null;
     } catch (e) {
@@ -1095,7 +1156,7 @@ export const eRaporService = {
       return { success: true, message: `Seluruh nilai kelas ${className} telah 100% LENGKAP dan siap diverifikasi/dikunci.` };
     }
 
-    const docId = `${academicYearId}_${semesterId}_${classId}`;
+    const docId = buildClassVerificationDocId(academicYearId, semesterId, classId);
     const docRef = doc(db, COLLECTION_VERIFICATIONS, docId);
     const payload: ERaporClassVerification = {
       academicYearId,
@@ -1132,7 +1193,7 @@ export const eRaporService = {
     unlockedByName: string,
     reason: string = "Buka kunci untuk perbaikan nilai"
   ): Promise<{ success: boolean; message: string }> {
-    const docId = `${academicYearId}_${semesterId}_${classId}`;
+    const docId = buildClassVerificationDocId(academicYearId, semesterId, classId);
     const docRef = doc(db, COLLECTION_VERIFICATIONS, docId);
     const existingSnap = await getDoc(docRef);
 
