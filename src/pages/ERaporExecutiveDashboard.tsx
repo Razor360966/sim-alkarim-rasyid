@@ -4,6 +4,7 @@ import { useToast } from "../contexts/ToastContext";
 import { academicYearService } from "../services/academicYearService";
 import { semesterService } from "../services/semester.service";
 import { eRaporService } from "../services/eRapor.service";
+import { isPrivilegedRaporRole } from "../utils/raporAccess";
 import { AcademicYear, Semester } from "../types";
 import { ERaporExecutiveDrilldownItem } from "../types/eRapor.types";
 import {
@@ -21,8 +22,9 @@ import {
 } from "lucide-react";
 
 export default function ERaporExecutiveDashboard() {
-  const { user } = useAuth();
+  const { user, activeRole } = useAuth();
   const { toast } = useToast();
+  const hasExecutiveAccess = isPrivilegedRaporRole(user, activeRole);
 
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [semesters, setSemesters] = useState<Semester[]>([]);
@@ -35,6 +37,7 @@ export default function ERaporExecutiveDashboard() {
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   useEffect(() => {
+    if (!hasExecutiveAccess) return;
     async function loadFilters() {
       try {
         const [years, sems] = await Promise.all([
@@ -54,9 +57,10 @@ export default function ERaporExecutiveDashboard() {
       }
     }
     loadFilters();
-  }, []);
+  }, [hasExecutiveAccess]);
 
   useEffect(() => {
+    if (!hasExecutiveAccess) return;
     async function fetchExecutiveStats() {
       if (!selectedAcademicYearId || !selectedSemesterId) return;
       setIsLoading(true);
@@ -74,7 +78,25 @@ export default function ERaporExecutiveDashboard() {
       }
     }
     fetchExecutiveStats();
-  }, [selectedAcademicYearId, selectedSemesterId]);
+  }, [hasExecutiveAccess, selectedAcademicYearId, selectedSemesterId]);
+
+  if (!hasExecutiveAccess) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center p-4">
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl max-w-lg w-full p-8 text-center shadow-lg space-y-4">
+          <div className="w-16 h-16 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 rounded-2xl flex items-center justify-center mx-auto border border-rose-200 dark:border-rose-900">
+            <ShieldAlert className="w-8 h-8" />
+          </div>
+          <h2 className="text-xl font-bold text-slate-800 dark:text-zinc-100">
+            Akses Terbatas
+          </h2>
+          <p className="text-sm text-slate-600 dark:text-zinc-400 leading-relaxed">
+            <strong>Executive Dashboard e-Rapor</strong> hanya dapat diakses oleh Administrator, Operator, Tim Kurikulum, dan Pimpinan Sekolah.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   const summary = monitoringData?.summary;
   const drilldown: ERaporExecutiveDrilldownItem[] = monitoringData?.drilldownItems || [];

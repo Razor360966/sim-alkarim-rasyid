@@ -1896,22 +1896,102 @@ export const eRaporService = {
     }
 
     // Fetch e-Rapor assessments & Pondok assessments for classId
-    const [eRaporAssSnap, pondokAssSnap, historicalAssList] = await Promise.all([
-      getDocs(query(collection(db, COLLECTION_ASSESSMENTS), where("classId", "==", classId))),
-      getDocs(query(collection(db, COLLECTION_PONDOK_ASSESSMENTS), where("classId", "==", classId))),
-      this.getHistoricalAssessments(classId)
-    ]);
+    let eRaporAssDocs: ERaporAssessment[] = [];
+    let pondokAssDocs: ERaporPondokAssessment[] = [];
+    let historicalAssList: ERaporHistoricalAssessment[] = [];
+
+    if (allowedSubjectIds && allowedSubjectIds.length > 0) {
+      const periodPairs = Array.from(
+        new Map<string, { ay: string; sem: string }>(
+          columns
+            .filter((c) => Boolean(c.academicYearId && c.semesterId))
+            .map((c) => [
+              `${c.academicYearId}_${c.semesterId}`,
+              { ay: c.academicYearId!, sem: c.semesterId! }
+            ] as [string, { ay: string; sem: string }])
+        ).values()
+      );
+
+      const eQueries: Promise<any>[] = [];
+      const pQueries: Promise<any>[] = [];
+
+      for (const pair of periodPairs) {
+        for (const subjId of allowedSubjectIds) {
+          eQueries.push(
+            getDocs(
+              query(
+                collection(db, COLLECTION_ASSESSMENTS),
+                where("academicYearId", "==", pair.ay),
+                where("semesterId", "==", pair.sem),
+                where("classId", "==", classId),
+                where("subjectId", "==", subjId)
+              )
+            ).catch(() => null)
+          );
+          pQueries.push(
+            getDocs(
+              query(
+                collection(db, COLLECTION_PONDOK_ASSESSMENTS),
+                where("academicYearId", "==", pair.ay),
+                where("semesterId", "==", pair.sem),
+                where("classId", "==", classId),
+                where("subjectId", "==", subjId)
+              )
+            ).catch(() => null)
+          );
+        }
+      }
+
+      const hQueries = allowedSubjectIds.map((subjId) =>
+        getDocs(
+          query(
+            collection(db, COLLECTION_HISTORICAL_ASSESSMENTS),
+            where("classId", "==", classId),
+            where("subjectId", "==", subjId)
+          )
+        ).catch(() => null)
+      );
+
+      const [eSnaps, pSnaps, hSnaps] = await Promise.all([
+        Promise.all(eQueries),
+        Promise.all(pQueries),
+        Promise.all(hQueries)
+      ]);
+
+      eSnaps.forEach((snap) => {
+        if (snap) {
+          snap.forEach((d: any) => eRaporAssDocs.push(d.data() as ERaporAssessment));
+        }
+      });
+      pSnaps.forEach((snap) => {
+        if (snap) {
+          snap.forEach((d: any) => pondokAssDocs.push(d.data() as ERaporPondokAssessment));
+        }
+      });
+      hSnaps.forEach((snap) => {
+        if (snap) {
+          snap.forEach((d: any) => historicalAssList.push({ id: d.id, ...(d.data() as ERaporHistoricalAssessment) }));
+        }
+      });
+    } else {
+      const [eRaporAssSnap, pondokAssSnap, histList] = await Promise.all([
+        getDocs(query(collection(db, COLLECTION_ASSESSMENTS), where("classId", "==", classId))),
+        getDocs(query(collection(db, COLLECTION_PONDOK_ASSESSMENTS), where("classId", "==", classId))),
+        this.getHistoricalAssessments(classId)
+      ]);
+      eRaporAssSnap.forEach((d) => eRaporAssDocs.push(d.data() as ERaporAssessment));
+      pondokAssSnap.forEach((d) => pondokAssDocs.push(d.data() as ERaporPondokAssessment));
+      historicalAssList = histList;
+    }
 
     const eRaporMap = new Map<string, number>();
-    eRaporAssSnap.forEach(d => {
-      const data = d.data() as ERaporAssessment;
+    eRaporAssDocs.forEach((data) => {
       if (data.finalScore !== null && data.finalScore !== undefined) {
         eRaporMap.set(`${data.academicYearId}_${data.semesterId}_${data.subjectId}_${data.studentId}`, data.finalScore);
       }
     });
 
-    pondokAssSnap.forEach(d => {
-      const data = d.data() as ERaporPondokAssessment;
+    pondokAssDocs.forEach((data) => {
       const score = data.finalScore ?? data.score ?? null;
       if (score !== null && score !== undefined) {
         eRaporMap.set(`${data.academicYearId}_${data.semesterId}_${data.subjectId}_${data.studentId}`, score);

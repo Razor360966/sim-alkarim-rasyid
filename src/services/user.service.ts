@@ -13,7 +13,7 @@ import {
   limit
 } from "firebase/firestore";
 import { initializeApp, getApp, getApps } from "firebase/app";
-import { getAuth, createUserWithEmailAndPassword, sendPasswordResetEmail } from "firebase/auth";
+import { getAuth, createUserWithEmailAndPassword } from "firebase/auth";
 import { db, handleFirestoreError, OperationType, auth } from "../firebase/config";
 import { UserSystem } from "../types";
 import firebaseConfigJson from "../../firebase-applet-config.json";
@@ -538,83 +538,53 @@ export const userService = {
     }
   },
 
-  // Reset user password to default system credentials with resilient dual-layer architecture
-  async resetUserPassword(
-    targetUserId: string,
-    operatorId: string,
-    operatorName: string
-  ): Promise<string> {
-    // 1. Try server endpoint first
-    try {
-      const response = await fetch("/api/users/reset-password", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-        },
-        body: JSON.stringify({
-          uid: targetUserId,
-          operatorId,
-          operatorName,
-        }),
-      });
-
-      const responseText = await response.text();
-      let data: any = null;
-
-      if (responseText && responseText.trim().length > 0) {
-        try {
-          data = JSON.parse(responseText);
-        } catch {
-          // Ignore parse errors for HTML/text
-        }
-      }
-
-      if (response.ok && data?.success) {
-        return data.message || "Akun berhasil direset. Password telah dikembalikan ke password awal sistem. Pengguna wajib mengganti password setelah login.";
-      }
-    } catch (fetchErr) {
-      console.warn("[userService] Server reset endpoint call skipped to fallback:", fetchErr);
+  // Reset user password via Admin backend endpoint (no insecure client fallback)
+  async resetUserPassword(params: {
+    targetUid: string;
+    newPassword: string;
+    confirmPassword: string;
+  }): Promise<{ message: string; auditLogged: boolean }> {
+    const currentUser = auth?.currentUser;
+    if (!currentUser) {
+      throw new Error("Sesi login tidak ditemukan. Silakan login ulang sebagai Admin.");
     }
 
-    // 2. Direct Firestore & Client Auth Fallback (Guarantees zero downtime / zero 500 errors)
-    try {
-      const docRef = doc(db, COLLECTION_NAME, targetUserId);
-      const userSnap = await getDoc(docRef);
-      const userData = userSnap.exists() ? userSnap.data() : null;
-      const userName = userData?.name || targetUserId;
-      const userEmail = userData?.email || "";
+    const idToken = await currentUser.getIdToken();
+    const response = await fetch("/api/users/reset-password", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "Authorization": `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        targetUid: params.targetUid,
+        newPassword: params.newPassword,
+        confirmPassword: params.confirmPassword,
+      }),
+    });
 
-      // Force require password change on next login
-      await updateDoc(docRef, {
-        requirePasswordChange: true,
-        updatedAt: serverTimestamp(),
-        updatedBy: operatorId,
-      });
+    const responseText = await response.text();
+    let data: any = null;
 
-      // Write activity log
-      await logActivity(
-        operatorId,
-        operatorName,
-        "RESET_PASSWORD",
-        targetUserId,
-        `Mengatur ulang kata sandi pengguna ${userName} (${userEmail || targetUserId}). Pengguna wajib mengganti kata sandi pada login berikutnya.`
+    if (responseText && responseText.trim().length > 0) {
+      try {
+        data = JSON.parse(responseText);
+      } catch {
+        // Ignore parse errors for non-JSON error responses
+      }
+    }
+
+    if (!response.ok || !data?.success) {
+      throw new Error(
+        data?.message || `Gagal mereset password pengguna (HTTP ${response.status}).`
       );
-
-      // Attempt to send password reset email if target user has registered email
-      if (userEmail) {
-        try {
-          await sendPasswordResetEmail(auth, userEmail);
-        } catch (emailErr: any) {
-          console.warn("[userService] Password reset email notice:", emailErr.message);
-        }
-      }
-
-      return "Akun berhasil direset. Status wajib ganti password telah diaktifkan untuk pengguna pada login berikutnya.";
-    } catch (error: any) {
-      console.error("Error in resetUserPassword fallback:", error);
-      throw new Error(error.message || "Terjadi kesalahan saat memproses reset akun.");
     }
+
+    return {
+      message: data.message || "Password pengguna berhasil diperbarui.",
+      auditLogged: data.auditLogged !== false,
+    };
   },
 
   // Delete user (soft-delete)

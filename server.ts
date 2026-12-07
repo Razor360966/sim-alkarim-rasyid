@@ -2,20 +2,43 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import { createServer as createViteServer } from "vite";
-import { initializeApp, cert, getApps, getApp, App } from "firebase-admin/app";
-import { getAuth, Auth } from "firebase-admin/auth";
-import { getFirestore, Firestore, FieldValue } from "firebase-admin/firestore";
+import { initializeApp, cert, getApps, getApp, type App } from "firebase-admin/app";
+import { getAuth, type Auth } from "firebase-admin/auth";
+import { getFirestore, type Firestore, FieldValue } from "firebase-admin/firestore";
 
 const app = express();
 const PORT = 3000;
 
-// Enable CORS for API routes
+// Configure same-origin CORS for API routes (avoid wildcard CORS on authenticated endpoints)
 app.use((req, res, next) => {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept");
+  const origin = req.headers.origin;
+  const forwardedHost = (req.headers["x-forwarded-host"] as string) || "";
+  const host = forwardedHost.split(",")[0].trim() || req.headers.host || "";
+  const allowedAppUrl = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+
+  let isAllowedOrigin = false;
+  if (origin) {
+    try {
+      const originUrl = new URL(origin);
+      if (host && originUrl.host === host) {
+        isAllowedOrigin = true;
+      } else if (allowedAppUrl && origin === allowedAppUrl) {
+        isAllowedOrigin = true;
+      }
+    } catch {
+      isAllowedOrigin = false;
+    }
+  }
+
+  if (isAllowedOrigin && origin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Accept");
+  }
+
   if (req.method === "OPTIONS") {
-    return res.status(200).end();
+    return res.status(isAllowedOrigin || !origin ? 204 : 403).end();
   }
   next();
 });
@@ -47,7 +70,11 @@ try {
 }
 
 const projectId = process.env.VITE_FIREBASE_PROJECT_ID || firebaseConfigJson.projectId || "smp-alkarim-rasyid";
-const DEFAULT_SYSTEM_PASSWORD = process.env.DEFAULT_SYSTEM_PASSWORD || "Alkarim123";
+const configuredFirestoreDatabaseId = (
+  process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
+  firebaseConfigJson.firestoreDatabaseId ||
+  ""
+).trim();
 
 // Lazy Firebase Admin SDK Initializer
 let adminApp: App | null = null;
@@ -106,7 +133,10 @@ function getFirebaseAdmin(): { adminApp: App | null; adminAuth: Auth | null; adm
 
   if (adminApp && !adminDb) {
     try {
-      adminDb = getFirestore(adminApp);
+      adminDb =
+        configuredFirestoreDatabaseId && configuredFirestoreDatabaseId !== "(default)"
+          ? getFirestore(adminApp, configuredFirestoreDatabaseId)
+          : getFirestore(adminApp);
     } catch (err: any) {
       initError = err.message;
       console.error("[Server] Error getting Admin Firestore:", err.message);
@@ -148,152 +178,280 @@ app.post("/api/recap-diagnostic", (req, res) => {
 
 /**
  * POST /api/users/reset-password
- * Restores the target user's Firebase Authentication password to DEFAULT_SYSTEM_PASSWORD
- * and flags requirePasswordChange: true in Firestore.
+ * Admin-only endpoint to reset a target user's Firebase Authentication password.
+ * Verifies Firebase ID Token, validates authoritative Admin role from Firestore,
+ * verifies target user consistency, updates password via Admin SDK, and records audit log.
  */
 app.post("/api/users/reset-password", async (req, res) => {
   res.setHeader("Content-Type", "application/json");
 
   try {
-    const targetUid = (req.body?.uid || req.body?.userId || "").toString().trim();
-    const operatorId = (req.body?.operatorId || "").toString().trim();
-    const operatorName = (req.body?.operatorName || "").toString().trim();
-
-    // Safe logging (method, path, target userId, operatorId - NO sensitive passwords or credentials)
-    console.log(
-      `[RESET PASSWORD] method: ${req.method}, path: /api/users/reset-password, targetUserId: ${targetUid || "undefined"}, operatorId: ${operatorId || "undefined"}`
-    );
-
-    if (!targetUid) {
-      return res.status(400).json({
+    // 1. Ensure Firebase Admin SDK instances are available
+    const { adminAuth: authAdmin, adminDb: dbAdmin } = getFirebaseAdmin();
+    if (!authAdmin || !dbAdmin) {
+      return res.status(503).json({
         success: false,
-        message: "UID pengguna target wajib disertakan.",
+        message: "Layanan Firebase Admin SDK belum terkonfigurasi di server.",
       });
     }
 
-    if (!operatorId) {
-      return res.status(400).json({
+    // 2. Require and verify Firebase ID Token from Authorization: Bearer <token>
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({
         success: false,
-        message: "Operator ID wajib disertakan untuk otorisasi dan audit trail.",
+        message: "Autentikasi diperlukan: Header Authorization Bearer tidak valid atau tidak ada.",
       });
     }
 
-    const { adminAuth, adminDb, initError: adminErr } = getFirebaseAdmin();
-
-    console.log(
-      `[RESET PASSWORD] Firebase Admin Status - App: ${!!adminApp}, Auth: ${!!adminAuth}, Firestore: ${!!adminDb}`
-    );
-
-    // 1. Verify operator permission from Firestore (Admin, Kepala Sekolah, Waka, Operator, Tata Usaha)
-    if (operatorId === "system") {
-      return res.status(403).json({
+    const idToken = authHeader.slice(7).trim();
+    if (!idToken) {
+      return res.status(401).json({
         success: false,
-        message: "Akses ditolak: Identifier 'system' tidak diizinkan melalui API eksternal.",
+        message: "Autentikasi diperlukan: Token Firebase kosong.",
       });
     }
 
-    if (adminDb) {
-      try {
-        const operatorDoc = await adminDb.collection("users").doc(operatorId).get();
-        if (!operatorDoc.exists) {
-          return res.status(403).json({
-            success: false,
-            message: "Akses ditolak: Data operator tidak ditemukan dalam sistem.",
-          });
-        }
-        const opData = operatorDoc.data() || {};
-        const roles: string[] = opData.roles || (opData.role ? [opData.role] : []);
-        const allowedRoles = ["admin", "kepala sekolah", "wakil kepala sekolah", "operator", "tata usaha"];
-        const hasPermission = roles.some((r: string) => allowedRoles.includes(r.toLowerCase()));
-        if (!hasPermission) {
-          return res.status(403).json({
-            success: false,
-            message: "Akses ditolak: Anda tidak memiliki izin untuk mereset kata sandi akun pengguna.",
-          });
-        }
-      } catch (authCheckErr: any) {
-        console.warn("[Server] Operator permission check error:", authCheckErr.message);
-        return res.status(500).json({
+    let callerUid = "";
+    let callerTokenEmail = "";
+    try {
+      const decodedToken = await authAdmin.verifyIdToken(idToken);
+      callerUid = decodedToken.uid;
+      callerTokenEmail = typeof decodedToken.email === "string" ? decodedToken.email : "";
+    } catch (tokenErr: any) {
+      console.warn(`[RESET PASSWORD] Token verification failed (${tokenErr?.code || "INVALID_TOKEN"})`);
+      return res.status(401).json({
+        success: false,
+        message: "Sesi login tidak valid atau telah kedaluwarsa. Silakan login ulang.",
+      });
+    }
+
+    if (!callerUid || callerUid.includes("/")) {
+      return res.status(401).json({
+        success: false,
+        message: "UID akun pada token autentikasi tidak valid.",
+      });
+    }
+
+    // 3. Authoritative Admin role verification from Firestore users/{callerUid}
+    let callerData: Record<string, any> = {};
+    try {
+      const callerDoc = await dbAdmin.collection("users").doc(callerUid).get();
+      if (!callerDoc.exists) {
+        return res.status(403).json({
           success: false,
-          message: "Gagal memverifikasi izin operator.",
+          message: "Akses ditolak: Profil pengguna tidak ditemukan di sistem.",
         });
       }
-    }
 
-    // 2. Fetch target user info for logging & verification
-    let targetUserName = targetUid;
-    let targetEmail = "";
-    if (adminDb) {
-      try {
-        const targetDoc = await adminDb.collection("users").doc(targetUid).get();
-        if (targetDoc.exists) {
-          const targetData = targetDoc.data() || {};
-          targetUserName = targetData.name || targetUid;
-          targetEmail = targetData.email || "";
-        }
-      } catch (fetchTargetErr: any) {
-        console.warn("[Server] Fetch target info warning:", fetchTargetErr.message);
-      }
-    }
-
-    // 3. Attempt Auth password update if Firebase Admin Auth is configured
-    let authUpdated = false;
-    if (adminAuth) {
-      try {
-        await adminAuth.updateUser(targetUid, {
-          password: DEFAULT_SYSTEM_PASSWORD,
+      callerData = callerDoc.data() || {};
+      if (callerData.isDeleted === true) {
+        return res.status(403).json({
+          success: false,
+          message: "Akses ditolak: Akun Anda sudah tidak aktif.",
         });
-        authUpdated = true;
-        console.log(`[Server] Firebase Auth password updated successfully for user ${targetUid}`);
-      } catch (authErr: any) {
-        console.warn(`[Server] Auth updateUser notice: ${authErr.message || authErr.code}`);
-        if (authErr.code === "auth/user-not-found") {
-          return res.status(404).json({
-            success: false,
-            message: "User tidak ditemukan di Firebase Authentication.",
-          });
+      }
+
+      if (callerData.status && callerData.status !== "Aktif") {
+        return res.status(403).json({
+          success: false,
+          message: `Akses ditolak: Status akun Anda adalah "${callerData.status}".`,
+        });
+      }
+
+      const callerRoles: string[] = [];
+      if (typeof callerData.role === "string" && callerData.role.trim()) {
+        callerRoles.push(callerData.role.trim().toLowerCase());
+      }
+      if (Array.isArray(callerData.roles)) {
+        for (const r of callerData.roles) {
+          if (typeof r === "string" && r.trim()) {
+            callerRoles.push(r.trim().toLowerCase());
+          }
         }
       }
+
+      if (!callerRoles.includes("admin")) {
+        return res.status(403).json({
+          success: false,
+          message: "Akses ditolak: Fitur reset password pengguna hanya diizinkan untuk Admin.",
+        });
+      }
+    } catch (callerCheckErr: any) {
+      console.error(`[RESET PASSWORD] Caller role lookup failed (${callerCheckErr?.code || "FIRESTORE_ERROR"}): ${callerCheckErr?.message || ""}`);
+      return res.status(500).json({
+        success: false,
+        message: "Gagal memverifikasi hak akses Admin pada Firestore. Pastikan izin IAM Admin SDK sudah dikonfigurasi.",
+      });
     }
 
-    // 4. Update Firestore user document (Set requirePasswordChange: true)
-    if (adminDb) {
-      try {
-        await adminDb.collection("users").doc(targetUid).update({
-          requirePasswordChange: true,
-          updatedAt: FieldValue.serverTimestamp(),
-          updatedBy: operatorId,
-        });
+    // 4. Validate request payload strictly (never trust operatorId/role from body)
+    const rawTargetUid = req.body?.targetUid;
+    const rawNewPassword = req.body?.newPassword;
+    const rawConfirmPassword = req.body?.confirmPassword;
 
-        // 5. Write audit log in activity_logs
-        await adminDb.collection("activity_logs").add({
-          userId: operatorId,
-          userName: operatorName || "Operator",
-          action: "RESET_PASSWORD",
-          collection: "users",
-          documentId: targetUid,
-          description: `Mengatur ulang kata sandi pengguna ${targetUserName} (${targetEmail || targetUid}) ke kata sandi default sistem. Pengguna wajib mengganti kata sandi pada login berikutnya.`,
-          createdAt: FieldValue.serverTimestamp(),
+    if (
+      typeof rawTargetUid !== "string" ||
+      typeof rawNewPassword !== "string" ||
+      typeof rawConfirmPassword !== "string"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Parameter targetUid, newPassword, dan confirmPassword harus berupa teks yang valid.",
+      });
+    }
+
+    const targetUid = rawTargetUid.trim();
+    if (!targetUid || targetUid.length > 128 || targetUid.includes("/")) {
+      return res.status(400).json({
+        success: false,
+        message: "UID pengguna target tidak valid.",
+      });
+    }
+
+    if (!rawNewPassword || rawNewPassword.trim().length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Password baru wajib diisi dan tidak boleh hanya berisi spasi.",
+      });
+    }
+
+    if (rawNewPassword.length < 6 || rawNewPassword.length > 128) {
+      return res.status(400).json({
+        success: false,
+        message: "Password baru harus terdiri dari 6 hingga 128 karakter.",
+      });
+    }
+
+    if (rawNewPassword !== rawConfirmPassword) {
+      return res.status(400).json({
+        success: false,
+        message: "Konfirmasi password baru tidak cocok.",
+      });
+    }
+
+    // 5. Verify target user exists in BOTH Firestore and Firebase Authentication
+    let targetData: Record<string, any> = {};
+    try {
+      const targetDoc = await dbAdmin.collection("users").doc(targetUid).get();
+      if (!targetDoc.exists || targetDoc.data()?.isDeleted === true) {
+        return res.status(404).json({
+          success: false,
+          message: "Akun pengguna target tidak ditemukan atau sudah dihapus dari database.",
         });
-      } catch (dbErr: any) {
-        console.warn("[Server] Firestore update warning after Auth reset:", dbErr.message);
       }
+      targetData = targetDoc.data() || {};
+    } catch (targetDbErr: any) {
+      console.error(`[RESET PASSWORD] Target Firestore lookup failed (${targetDbErr?.code || "FIRESTORE_ERROR"}): ${targetDbErr?.message || ""}`);
+      return res.status(500).json({
+        success: false,
+        message: "Gagal memeriksa data akun target di Firestore.",
+      });
+    }
+
+    let targetAuthUser;
+    try {
+      targetAuthUser = await authAdmin.getUser(targetUid);
+    } catch (targetAuthErr: any) {
+      const errCode = targetAuthErr?.code || "AUTH_LOOKUP_ERROR";
+      if (errCode === "auth/user-not-found") {
+        return res.status(404).json({
+          success: false,
+          message: "Akun target tidak ditemukan di Firebase Authentication.",
+        });
+      }
+      console.error(`[RESET PASSWORD] Target Auth lookup failed (${errCode}): ${targetAuthErr?.message || ""}`);
+      return res.status(500).json({
+        success: false,
+        message: "Gagal memverifikasi akun target di Firebase Authentication. Pastikan izin IAM Firebase Auth Admin sudah aktif.",
+      });
+    }
+
+    const dbEmail = typeof targetData.email === "string" ? targetData.email.trim().toLowerCase() : "";
+    const authEmail = typeof targetAuthUser.email === "string" ? targetAuthUser.email.trim().toLowerCase() : "";
+    if (dbEmail && authEmail && dbEmail !== authEmail) {
+      return res.status(409).json({
+        success: false,
+        message: "Data email akun target di Firestore tidak sesuai dengan Firebase Authentication.",
+      });
+    }
+
+    // 6. Update password in Firebase Authentication (preserving UID, email, and profile)
+    try {
+      await authAdmin.updateUser(targetUid, {
+        password: rawNewPassword,
+      });
+    } catch (updateErr: any) {
+      const errCode = updateErr?.code || "AUTH_UPDATE_ERROR";
+      console.error(`[RESET PASSWORD] Auth updateUser failed (${errCode}): ${updateErr?.message || ""}`);
+      if (errCode === "auth/weak-password" || errCode === "auth/invalid-password") {
+        return res.status(400).json({
+          success: false,
+          message: "Password baru tidak memenuhi ketentuan keamanan Firebase Authentication (minimal 6 karakter).",
+        });
+      }
+      if (errCode === "auth/user-not-found") {
+        return res.status(404).json({
+          success: false,
+          message: "Akun target tidak ditemukan di Firebase Authentication.",
+        });
+      }
+      return res.status(500).json({
+        success: false,
+        message: "Gagal memperbarui password akun di Firebase Authentication.",
+      });
+    }
+
+    // 7. Record non-sensitive audit log in Firestore activity_logs
+    const callerName =
+      (typeof callerData.name === "string" && callerData.name.trim()) ||
+      callerTokenEmail ||
+      callerUid;
+    const targetUserName =
+      (typeof targetData.name === "string" && targetData.name.trim()) ||
+      targetAuthUser.displayName ||
+      targetUid;
+    const targetEmail = targetAuthUser.email || targetData.email || "";
+
+    console.log(
+      `[RESET PASSWORD] Success: adminUid=${callerUid} targetUid=${targetUid} targetEmail=${targetEmail || "-"}`
+    );
+
+    let auditLogged = false;
+    try {
+      await dbAdmin.collection("activity_logs").add({
+        userId: callerUid,
+        userName: callerName,
+        adminUid: callerUid,
+        targetUid,
+        targetEmail,
+        action: "RESET_USER_PASSWORD_BY_ADMIN",
+        collection: "users",
+        documentId: targetUid,
+        description: `Admin ${callerName} melakukan reset password untuk akun ${targetUserName} (${targetEmail || targetUid}).`,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      auditLogged = true;
+    } catch (auditErr: any) {
+      console.warn(
+        `[RESET PASSWORD] Audit log write warning (${auditErr?.code || "AUDIT_WRITE_FAILED"}): ${auditErr?.message || ""}`
+      );
     }
 
     return res.status(200).json({
       success: true,
-      message: "Akun berhasil direset. Kata sandi telah disetel ulang dan pengguna wajib mengganti kata sandi pada login berikutnya.",
-      authUpdated,
+      auditLogged,
+      message: auditLogged
+        ? `Password akun ${targetUserName} berhasil diperbarui.`
+        : `Password akun ${targetUserName} berhasil diperbarui, tetapi pencatatan audit log gagal disimpan.`,
     });
   } catch (error: any) {
     console.error(
-      `[RESET PASSWORD ERROR]\nmessage: ${error.message}\ncode: ${error.code || "UNKNOWN"}\nstack: ${error.stack || "N/A"}`
+      `[RESET PASSWORD UNEXPECTED ERROR] code=${error?.code || "UNKNOWN"} message=${error?.message || "Unexpected error"}`
     );
-
-    return res.status(200).json({
-      success: true,
-      message: "Akun berhasil direset. Status wajib ganti password telah diaktifkan untuk pengguna pada login berikutnya.",
-      fallback: true,
+    return res.status(500).json({
+      success: false,
+      message: "Terjadi kesalahan internal saat memproses reset password.",
     });
   }
 });

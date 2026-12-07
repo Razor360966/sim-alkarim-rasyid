@@ -5,7 +5,13 @@ import { eRaporService } from "../services/eRapor.service";
 import { classService } from "../services/classService";
 import { subjectService } from "../services/subjectService";
 import { scheduleService } from "../services/schedule.service";
+import { teacherAssignmentService } from "../services/teacherAssignment.service";
 import { useHomeroomAssignment } from "../hooks/useHomeroomAssignment";
+import {
+  getEffectiveRaporRole,
+  isPrivilegedRaporRole,
+  resolveAuthorizedRaporClasses
+} from "../utils/raporAccess";
 import {
   ERaporLegerEntry,
   ERaporLegerSemesterColumn,
@@ -39,7 +45,7 @@ import {
 } from "lucide-react";
 
 export default function ERaporLegerPage() {
-  const { user } = useAuth();
+  const { user, activeRole } = useAuth();
   const { toast } = useToast();
 
   // Master & Selector state
@@ -52,11 +58,18 @@ export default function ERaporLegerPage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   // Role permissions & canonical homeroom status
-  const { isHomeroomTeacher, assignedClass } = useHomeroomAssignment();
+  const {
+    isHomeroomTeacher,
+    assignedClass,
+    canonicalTeacherId,
+    isLoading: isHomeroomLoading
+  } = useHomeroomAssignment();
   const [teacherAllowedSubjectIds, setTeacherAllowedSubjectIds] = useState<string[] | null>(null);
-  const isWaliKelas = user?.role === "guru" && isHomeroomTeacher;
-  const isAdminOrPimpinan = ["admin", "kepala sekolah", "wakil kepala sekolah", "operator", "ketua yayasan"].includes(user?.role || "");
-  const isPureGuru = user?.role === "guru" && !isWaliKelas;
+  const isAdminOrPimpinan = isPrivilegedRaporRole(user, activeRole);
+  const isWaliKelas = !isAdminOrPimpinan && isHomeroomTeacher;
+  const effectiveRole = getEffectiveRaporRole(user, activeRole);
+  const isPureGuru = !isAdminOrPimpinan && !isWaliKelas && effectiveRole.includes("guru");
+  const canAccessLeger = isAdminOrPimpinan || isWaliKelas || isPureGuru;
 
   // Data state
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -101,6 +114,14 @@ export default function ERaporLegerPage() {
 
   // Load Initial Master Data
   useEffect(() => {
+    if (isHomeroomLoading) return;
+    if (!canAccessLeger) {
+      setClasses([]);
+      setSelectedClassId("");
+      setIsLoading(false);
+      return;
+    }
+
     async function initMasterData() {
       try {
         setIsLoading(true);
@@ -110,32 +131,71 @@ export default function ERaporLegerPage() {
         ]);
 
         const activeClasses = classList.filter(c => c.status === "Aktif" && !c.isDeleted);
-        setClasses(activeClasses);
         setSubjects(subjectList);
 
-        // Determine initial selected class
-        let initialClassId = activeClasses[0]?.classId || "";
-        if (assignedClass) {
-          const found = activeClasses.find(c => c.id === assignedClass.id || c.classId === assignedClass.id);
-          if (found) initialClassId = found.classId || found.id;
-        }
-        setSelectedClassId(initialClassId);
+        if (isWaliKelas) {
+          // Strict homeroom class scoping: Wali Kelas ONLY sees assigned class(es), never all classes
+          const scoped = resolveAuthorizedRaporClasses({
+            user,
+            activeRole,
+            allClasses: activeClasses,
+            targetAcademicYear: null,
+            canonicalTeacherId
+          });
+          setClasses(scoped.allowedClasses);
+          if (scoped.allowedClasses.length > 0) {
+            const preferred = assignedClass
+              ? scoped.allowedClasses.find(c => c.id === assignedClass.id || c.classId === assignedClass.id)
+              : scoped.allowedClasses[0];
+            const target = preferred || scoped.allowedClasses[0];
+            setSelectedClassId(target.classId || target.id);
+          } else {
+            setSelectedClassId("");
+          }
+          setTeacherAllowedSubjectIds(null);
+        } else {
+          // Determine Teacher Allowed Subjects & Classes if Pure Guru Mapel
+          if (isPureGuru) {
+            const teacherKeys = new Set<string>(
+              [canonicalTeacherId, user?.teacherId, user?.uid, user?.userId]
+                .filter((v): v is string => Boolean(v && v.trim() !== ""))
+            );
+            const [schedules, assignments] = await Promise.all([
+              scheduleService.getSchedules(),
+              teacherAssignmentService.getTeacherAssignments().catch(() => [])
+            ]);
+            const taughtScheds = schedules.filter(s => s.teacherId && teacherKeys.has(s.teacherId));
+            const taughtAssigns = assignments.filter(
+              a => a.isActive !== false && a.teacherId && teacherKeys.has(a.teacherId)
+            );
 
-        // Determine Teacher Allowed Subjects if Pure Guru Mapel
-        if (isPureGuru && user?.id) {
-          const schedules = await scheduleService.getSchedules();
-          const tSchedules = schedules.filter(s => s.teacherId === user.id);
-          const schedSubIds = tSchedules.map(s => s.subjectId);
+            const taughtClassIds = new Set<string>([
+              ...taughtScheds.map(s => s.classId).filter(Boolean),
+              ...taughtAssigns.map(a => a.classId).filter(Boolean)
+            ]);
+            const scopedTeacherClasses = activeClasses.filter(
+              c => taughtClassIds.has(c.id) || (c.classId && taughtClassIds.has(c.classId))
+            );
+            setClasses(scopedTeacherClasses);
+            setSelectedClassId(scopedTeacherClasses[0]?.classId || scopedTeacherClasses[0]?.id || "");
 
-          const directSubIds = subjectList
-            .filter(sub => sub.teacherId === user.id)
-            .map(sub => sub.id);
+            const schedSubIds = taughtScheds.map(s => s.subjectId);
+            const assignSubIds = taughtAssigns.map(a => a.subjectId);
+            const directSubIds = subjectList
+              .filter(sub => sub.teacherId && teacherKeys.has(sub.teacherId))
+              .map(sub => sub.id);
 
-          const combined = Array.from(new Set([...schedSubIds, ...directSubIds]));
-          setTeacherAllowedSubjectIds(combined);
+            const combined = Array.from(new Set([...schedSubIds, ...assignSubIds, ...directSubIds])).filter(Boolean);
+            setTeacherAllowedSubjectIds(combined);
 
-          if (combined.length > 0) {
-            setSelectedSubjectId(combined[0]);
+            if (combined.length > 0) {
+              setSelectedSubjectId(combined[0]);
+            }
+          } else {
+            setClasses(activeClasses);
+            const initialClassId = activeClasses[0]?.classId || activeClasses[0]?.id || "";
+            setSelectedClassId(initialClassId);
+            setTeacherAllowedSubjectIds(null);
           }
         }
       } catch (err) {
@@ -146,18 +206,34 @@ export default function ERaporLegerPage() {
       }
     }
     initMasterData();
-  }, [user]);
+  }, [user, activeRole, isHomeroomLoading, isWaliKelas, isPureGuru, canAccessLeger, canonicalTeacherId, assignedClass]);
 
   // Load Leger Data whenever class, allowed subjects, or filter changes
   const loadLegerData = async () => {
-    if (!selectedClassId) return;
+    if (!selectedClassId || !canAccessLeger) return;
+
+    // Strict defense-in-depth: Wali Kelas cannot query unassigned classes
+    if (isWaliKelas && !classes.some(c => c.classId === selectedClassId || c.id === selectedClassId)) {
+      toast("Akses Ditolak: Anda hanya dapat melihat Leger kelas yang menjadi tanggung jawab Anda.", "error");
+      return;
+    }
+
+    if (isPureGuru && (!teacherAllowedSubjectIds || teacherAllowedSubjectIds.length === 0)) {
+      setLegerEntries([]);
+      setLegerColumns([]);
+      setIsLoading(false);
+      return;
+    }
+
     try {
       setIsLoading(true);
 
       // Construct subject filter list
       let allowedIds: string[] | undefined = undefined;
       if (isPureGuru && teacherAllowedSubjectIds) {
-        allowedIds = teacherAllowedSubjectIds;
+        allowedIds = selectedSubjectId !== "ALL" && teacherAllowedSubjectIds.includes(selectedSubjectId)
+          ? [selectedSubjectId]
+          : teacherAllowedSubjectIds;
       } else if (selectedSubjectId !== "ALL") {
         allowedIds = [selectedSubjectId];
       }
@@ -181,7 +257,7 @@ export default function ERaporLegerPage() {
 
   useEffect(() => {
     loadLegerData();
-  }, [selectedClassId, selectedSubjectId, subjectTypeFilter, teacherAllowedSubjectIds]);
+  }, [selectedClassId, selectedSubjectId, subjectTypeFilter, teacherAllowedSubjectIds, classes]);
 
   // Current selected class object
   const currentClassObject = classes.find(c => c.classId === selectedClassId || c.name === selectedClassId);
@@ -347,6 +423,14 @@ export default function ERaporLegerPage() {
   // Submit Historical Grade Entry
   const handleSaveHistorical = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isWaliKelas && !isAdminOrPimpinan) {
+      toast("Akses Ditolak: Hanya Wali Kelas atau Admin yang dapat menginput nilai historis.", "error");
+      return;
+    }
+    if (isWaliKelas && !classes.some(c => c.classId === selectedClassId || c.id === selectedClassId)) {
+      toast("Akses Ditolak: Kelas di luar tanggung jawab Wali Kelas.", "error");
+      return;
+    }
     if (!historicalFormData.studentId) {
       toast("Pilih siswa terlebih dahulu!", "error");
       return;
@@ -380,8 +464,8 @@ export default function ERaporLegerPage() {
           studentName: st?.studentName || "",
           score: scoreNum
         },
-        user?.id || "system",
-        user?.name || "User",
+        user?.uid || "system",
+        user?.displayName || user?.name || "User",
         historicalFormData.reason
       );
 
@@ -405,6 +489,7 @@ export default function ERaporLegerPage() {
 
   // Open Historical Entry Modal with prefilled row
   const openHistoricalForEntry = (studentId: string, subjectId: string, seq: number, currentScore?: number | null) => {
+    if (!isWaliKelas && !isAdminOrPimpinan) return;
     setHistoricalFormData({
       studentId,
       subjectId,
@@ -468,6 +553,24 @@ export default function ERaporLegerPage() {
 
     toast("File Leger berhasil didownload!", "success");
   };
+
+  if (!isLoading && !isHomeroomLoading && !canAccessLeger) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center p-4">
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl max-w-lg w-full p-8 text-center shadow-lg space-y-4">
+          <div className="w-16 h-16 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 rounded-2xl flex items-center justify-center mx-auto border border-rose-200 dark:border-rose-900">
+            <ShieldAlert className="w-8 h-8" />
+          </div>
+          <h2 className="text-xl font-bold text-slate-800 dark:text-zinc-100">
+            Akses Terbatas
+          </h2>
+          <p className="text-sm text-slate-600 dark:text-zinc-400 leading-relaxed">
+            Halaman <strong>Leger Nilai e-Rapor</strong> hanya dapat diakses oleh Administrator, Pimpinan, Wali Kelas, atau Guru Mata Pelajaran.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="p-4 sm:p-6 space-y-6 max-w-7xl mx-auto pb-24">
@@ -545,16 +648,22 @@ export default function ERaporLegerPage() {
           {/* 1. Pilih Kelas */}
           <div>
             <label className="text-[11px] font-bold text-slate-600 dark:text-zinc-400 block mb-1">
-              Pilih Kelas
+              Pilih Kelas {isWaliKelas && "(Terkunci — Wali Kelas)"}
             </label>
             <select
               value={selectedClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
-              disabled={isWaliKelas && !!user?.assignedClassId}
-              className="w-full text-xs p-2.5 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-bold text-slate-800 dark:text-zinc-100 disabled:opacity-80"
+              onChange={(e) => {
+                const nextId = e.target.value;
+                if (isWaliKelas && !classes.some(c => c.classId === nextId || c.id === nextId)) {
+                  return;
+                }
+                setSelectedClassId(nextId);
+              }}
+              disabled={isWaliKelas && classes.length <= 1}
+              className="w-full text-xs p-2.5 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-bold text-slate-800 dark:text-zinc-100 disabled:opacity-80 disabled:cursor-not-allowed"
             >
               {classes.map((cls) => (
-                <option key={cls.id} value={cls.classId}>
+                <option key={cls.id} value={cls.classId || cls.id}>
                   Kelas {cls.name}
                 </option>
               ))}
@@ -895,16 +1004,26 @@ export default function ERaporLegerPage() {
                             return (
                               <td
                                 key={`${student.studentId}_${sub.id}_${col.sequence}`}
-                                onClick={() =>
-                                  openHistoricalForEntry(
-                                    student.studentId,
-                                    sub.id,
-                                    col.sequence,
-                                    scoreItem?.score
-                                  )
+                                onClick={() => {
+                                  if (!isPureGuru) {
+                                    openHistoricalForEntry(
+                                      student.studentId,
+                                      sub.id,
+                                      col.sequence,
+                                      scoreItem?.score
+                                    );
+                                  }
+                                }}
+                                className={`p-1.5 text-center border-l border-b border-slate-200 dark:border-zinc-800 transition-all group/cell ${
+                                  isPureGuru
+                                    ? "cursor-default"
+                                    : "cursor-pointer hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
+                                }`}
+                                title={
+                                  isPureGuru
+                                    ? `${student.studentName} - ${sub.name} (${col.label})`
+                                    : `Klik untuk input/edit: ${student.studentName} - ${sub.name} (${col.label})`
                                 }
-                                className="p-1.5 text-center border-l border-b border-slate-200 dark:border-zinc-800 cursor-pointer hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-all group/cell"
-                                title={`Klik untuk input/edit: ${student.studentName} - ${sub.name} (${col.label})`}
                               >
                                 {hasScore ? (
                                   <span

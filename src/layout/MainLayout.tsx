@@ -228,6 +228,7 @@ export const MainLayout: React.FC = () => {
     { name: "Biodata & Cover Rapor", path: "/e-rapor/student-biodata", icon: UserCheck, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
     { name: "Input Nilai Mapel", path: "/e-rapor/input", icon: BookOpen, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
     { name: "Wali Kelas & Verifikasi", path: "/e-rapor/wali-kelas", icon: Shield, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
+    { name: "Monitoring Kelengkapan Nilai", path: "/e-rapor/monitoring-nilai", icon: ClipboardCheck, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
     { name: "Leger Nilai", path: "/e-rapor/leger", icon: Layers, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
     { name: "Rapor Tengah Semester", path: "/rapor-tengah-semester", icon: FileText, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
     { name: "Executive Dashboard", path: "/e-rapor/dashboard", icon: LayoutDashboard, roles: ["admin", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator", "ketua yayasan"], group: "Modul e-Rapor" },
@@ -281,6 +282,7 @@ export const MainLayout: React.FC = () => {
     const isHomeroomExclusiveItem =
       item.path === "/e-rapor/student-biodata" ||
       item.path === "/e-rapor/wali-kelas" ||
+      item.path === "/e-rapor/monitoring-nilai" ||
       item.path === "/rapor-tengah-semester";
 
     if (isHomeroomExclusiveItem) {

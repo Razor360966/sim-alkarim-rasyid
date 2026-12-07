@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { academicYearService } from "../services/academicYearService";
@@ -15,7 +16,8 @@ import {
   ERaporGradeChangeRequest
 } from "../types/eRapor.types";
 import { ERaporPrintable } from "../components/ERaporPrintable";
-import { homeroomService } from "../services/homeroom.service";
+import { resolveCanonicalTeacherId } from "../services/homeroom.service";
+import { isPrivilegedRaporRole, resolveAuthorizedRaporClasses } from "../utils/raporAccess";
 import {
   ShieldCheck,
   ShieldAlert,
@@ -34,13 +36,15 @@ import {
 } from "lucide-react";
 
 export default function ERaporHomeroomView() {
-  const { user } = useAuth();
+  const { user, activeRole } = useAuth();
   const { toast } = useToast();
 
   // Filters State
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [semesters, setSemesters] = useState<Semester[]>([]);
-  const [classes, setClasses] = useState<Class[]>([]);
+  const [allMasterClasses, setAllMasterClasses] = useState<Class[]>([]);
+  const [canonicalTeacherId, setCanonicalTeacherId] = useState<string | null>(null);
+  const [isMasterLoaded, setIsMasterLoaded] = useState<boolean>(false);
 
   const [selectedAcademicYearId, setSelectedAcademicYearId] = useState<string>("");
   const [selectedSemesterId, setSelectedSemesterId] = useState<string>("");
@@ -64,65 +68,73 @@ export default function ERaporHomeroomView() {
   const [printData, setPrintData] = useState<any>(null);
   const [isPrintLoading, setIsPrintLoading] = useState<boolean>(false);
 
+  const isPrivilegedUser = useMemo(
+    () => isPrivilegedRaporRole(user, activeRole),
+    [user, activeRole]
+  );
+
   // 1. Load Initial Filters
   useEffect(() => {
     async function loadFilters() {
       try {
-        const [years, sems, allClasses] = await Promise.all([
+        const [years, sems, allClasses, resolvedTid] = await Promise.all([
           academicYearService.getAcademicYears(),
           semesterService.getSemesters(),
-          classService.getClasses()
+          classService.getClasses(),
+          resolveCanonicalTeacherId(user)
         ]);
 
         setAcademicYears(years);
         setSemesters(sems);
+        setAllMasterClasses(allClasses);
+        setCanonicalTeacherId(resolvedTid);
 
         const activeYr = years.find((y) => y.isActive) || years[0];
         const activeSem = sems.find((s) => s.isActive) || sems[0];
 
         if (activeYr) setSelectedAcademicYearId(activeYr.id!);
         if (activeSem) setSelectedSemesterId(activeSem.id!);
-
-        // Canonical Homeroom Teacher Verification & Scoping (SIMAK — E-RAPOR MENU RBAC-2)
-        const isPrivileged = [
-          "admin",
-          "operator",
-          "kepala sekolah",
-          "wakil kepala sekolah",
-          "pimpinan",
-          "ketua yayasan"
-        ].some((r) =>
-          (user?.role || "").toLowerCase().includes(r) ||
-          (user?.roles || []).some((x) => x.toLowerCase().includes(r))
-        );
-
-        if (isPrivileged) {
-          setClasses(allClasses);
-          if (allClasses.length > 0) setSelectedClassId(allClasses[0].id!);
-        } else {
-          const assignedClasses = homeroomService.filterAssignedClassesSync(
-            user,
-            allClasses,
-            activeYr
-          );
-          setClasses(assignedClasses);
-          if (assignedClasses.length > 0) {
-            setSelectedClassId(assignedClasses[0].id!);
-          } else {
-            setSelectedClassId("");
-          }
-        }
+        setIsMasterLoaded(true);
       } catch (e) {
         console.error("Error loading homeroom filters:", e);
+        setIsMasterLoaded(true);
       }
     }
     loadFilters();
   }, [user]);
 
+  const classes = useMemo(() => {
+    if (!isMasterLoaded) return [];
+    const targetYr = academicYears.find((y) => y.id === selectedAcademicYearId) || null;
+    return resolveAuthorizedRaporClasses({
+      user,
+      activeRole,
+      allClasses: allMasterClasses,
+      targetAcademicYear: targetYr,
+      canonicalTeacherId
+    }).allowedClasses;
+  }, [isMasterLoaded, academicYears, selectedAcademicYearId, user, activeRole, allMasterClasses, canonicalTeacherId]);
+
+  useEffect(() => {
+    if (!isMasterLoaded) return;
+    if (classes.length > 0) {
+      if (!classes.some((c) => c.id === selectedClassId)) {
+        setSelectedClassId(classes[0].id!);
+      }
+    } else {
+      setSelectedClassId("");
+      setSubjectCompleteness([]);
+      setStudents([]);
+      setVerification(null);
+    }
+  }, [isMasterLoaded, classes, selectedClassId]);
+
   // 2. Fetch Class Completeness Data
   useEffect(() => {
     async function loadClassData() {
-      if (!selectedAcademicYearId || !selectedSemesterId || !selectedClassId) return;
+      if (!isMasterLoaded || !selectedAcademicYearId || !selectedSemesterId || !selectedClassId) return;
+      if (!isPrivilegedUser && !classes.some((c) => c.id === selectedClassId)) return;
+
       setIsLoading(true);
       try {
         const allStudents = await studentService.getStudents();
@@ -158,7 +170,7 @@ export default function ERaporHomeroomView() {
       }
     }
     loadClassData();
-  }, [selectedAcademicYearId, selectedSemesterId, selectedClassId]);
+  }, [isMasterLoaded, selectedAcademicYearId, selectedSemesterId, selectedClassId, isPrivilegedUser, classes]);
 
   // Run Completeness Validation Check
   const handleCheckCompleteness = async () => {
@@ -270,6 +282,10 @@ export default function ERaporHomeroomView() {
 
   // Open Student Report Card Print Preview
   const handleOpenPrintPreview = async (st: Student) => {
+    if (!isPrivilegedUser && !classes.some((c) => c.id === selectedClassId)) {
+      toast("Anda tidak memiliki akses untuk mencetak rapor kelas ini.", "error");
+      return;
+    }
     setSelectedStudentForPrint(st);
     setIsPrintLoading(true);
     try {
@@ -319,19 +335,8 @@ export default function ERaporHomeroomView() {
     st.name?.toLowerCase().includes(searchStudent.toLowerCase()) ||
     st.nis?.includes(searchStudent)
   );
-  const isPrivilegedUser = [
-    "admin",
-    "operator",
-    "kepala sekolah",
-    "wakil kepala sekolah",
-    "pimpinan",
-    "ketua yayasan"
-  ].some((r) =>
-    (user?.role || "").toLowerCase().includes(r) ||
-    (user?.roles || []).some((x) => x.toLowerCase().includes(r))
-  );
 
-  if (!isPrivilegedUser && classes.length === 0 && !isLoading) {
+  if (isMasterLoaded && !isPrivilegedUser && classes.length === 0 && !isLoading) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center p-4">
         <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl max-w-lg w-full p-8 text-center shadow-lg space-y-4">
@@ -369,8 +374,14 @@ export default function ERaporHomeroomView() {
           </div>
         </div>
 
-        {/* Verification Status Badge */}
-        <div className="flex items-center gap-3">
+        {/* Verification Status & Shortcut */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Link
+            to="/e-rapor/monitoring-nilai"
+            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 transition-colors flex items-center gap-1.5"
+          >
+            <BookOpen className="w-3.5 h-3.5" /> Monitoring Kelengkapan Nilai
+          </Link>
           {verification?.status === "LOCKED" ? (
             <span className="px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-100 text-blue-800 dark:bg-blue-950/80 dark:text-blue-300 flex items-center gap-2 border border-blue-200 dark:border-blue-800">
               <Lock className="w-4 h-4 text-blue-600" /> RAPOR DITERBITKAN & DIKUNCI
@@ -427,12 +438,17 @@ export default function ERaporHomeroomView() {
 
         <div>
           <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400 block mb-1">
-            Kelas / Rombel Pengampuan
+            Kelas / Rombel Pengampuan {!isPrivilegedUser && "(Terkunci)"}
           </label>
           <select
             value={selectedClassId}
-            onChange={(e) => setSelectedClassId(e.target.value)}
-            className="w-full text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-lg p-2.5 font-medium focus:ring-2 focus:ring-emerald-500"
+            onChange={(e) => {
+              const nextId = e.target.value;
+              if (!isPrivilegedUser && !classes.some((c) => c.id === nextId)) return;
+              setSelectedClassId(nextId);
+            }}
+            disabled={!isPrivilegedUser && classes.length <= 1}
+            className="w-full text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-lg p-2.5 font-medium focus:ring-2 focus:ring-emerald-500 disabled:opacity-80 disabled:cursor-not-allowed"
           >
             {classes.map((c) => (
               <option key={c.id} value={c.id}>

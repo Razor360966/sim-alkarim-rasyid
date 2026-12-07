@@ -96,17 +96,21 @@ export function useUsers() {
     }
   });
 
-  // Mutation to reset password to system default credential
+  // Mutation to reset user password (Admin-only)
   const resetPasswordMutation = useMutation({
-    mutationFn: (userId: string) =>
-      userService.resetUserPassword(userId, operatorId, operatorName),
-    onSuccess: (msg: string) => {
+    mutationFn: (params: { targetUid: string; newPassword: string; confirmPassword: string }) =>
+      userService.resetUserPassword(params),
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["users"] });
-      toast(msg || "Reset akun berhasil. Password telah dikembalikan ke password awal sistem. Pengguna wajib mengganti password setelah login.", "success");
+      queryClient.invalidateQueries({ queryKey: ["auditLogs"] });
+      toast(
+        result.message || "Password pengguna berhasil diperbarui.",
+        result.auditLogged ? "success" : "warning"
+      );
     },
     onError: (err: any) => {
-      console.error(err);
-      toast(err.message || "Reset akun gagal. Password pengguna tidak diubah.", "error");
+      console.error("Reset password failed:", err?.message || err);
+      toast(err?.message || "Gagal mereset password pengguna. Password tidak diubah.", "error");
     }
   });
 

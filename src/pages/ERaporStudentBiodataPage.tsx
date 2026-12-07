@@ -7,7 +7,8 @@ import { classService } from "../services/classService";
 import { studentService } from "../services/studentService";
 import { eRaporService } from "../services/eRapor.service";
 import { schoolIdentityService } from "../services/schoolIdentity.service";
-import { homeroomService } from "../services/homeroom.service";
+import { resolveCanonicalTeacherId } from "../services/homeroom.service";
+import { isPrivilegedRaporRole, resolveAuthorizedRaporClasses } from "../utils/raporAccess";
 import { Student, Class, AcademicYear, Semester } from "../types";
 import { isStudentActive } from "../utils/studentHelper";
 import { ERaporSettingsConfig } from "../types/eRapor.types";
@@ -49,7 +50,9 @@ export default function ERaporStudentBiodataPage() {
   // Filters State
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [semesters, setSemesters] = useState<Semester[]>([]);
-  const [classes, setClasses] = useState<Class[]>([]);
+  const [allMasterClasses, setAllMasterClasses] = useState<Class[]>([]);
+  const [canonicalTeacherId, setCanonicalTeacherId] = useState<string | null>(null);
+  const [isMasterLoaded, setIsMasterLoaded] = useState<boolean>(false);
 
   const [selectedAcademicYearId, setSelectedAcademicYearId] = useState<string>("");
   const [selectedSemesterId, setSelectedSemesterId] = useState<string>("");
@@ -86,50 +89,30 @@ export default function ERaporStudentBiodataPage() {
   const [showIncompleteWarningModal, setShowIncompleteWarningModal] = useState<boolean>(false);
   const [pendingPrintAction, setPendingPrintAction] = useState<"COVER" | "BIODATA" | null>(null);
 
-  // Read Access Check (selaras dengan HomeroomRouteGuard)
-  const isAdminOrKurikulum = useMemo(() => {
-    const privileged = [
-      "admin",
-      "pimpinan",
-      "kepala sekolah",
-      "wakil kepala sekolah",
-      "operator",
-      "kurikulum",
-      "wakakur",
-      "ketua yayasan"
-    ];
-    const currentRole = (activeRole || user?.role || "").toLowerCase();
-    const userRoles = user?.roles || (user?.role ? [user.role] : []);
-    return (
-      privileged.some((p) => currentRole.includes(p)) ||
-      userRoles.some((r) => privileged.some((p) => r.toLowerCase().includes(p)))
-    );
-  }, [user, activeRole]);
-
-  // Homeroom class identification via canonical identity matching (SIMAK — E-RAPOR MENU RBAC-2)
-  const assignedHomeroomClass = useMemo(() => {
-    if (!user || classes.length === 0) return null;
-    return !isAdminOrKurikulum ? classes[0] : null;
-  }, [classes, user, isAdminOrKurikulum]);
-
-  const isHomeroomTeacher = !isAdminOrKurikulum && classes.length > 0;
-  const canAccess = isAdminOrKurikulum || isHomeroomTeacher;
+  // Read Access Check (selaras dengan HomeroomRouteGuard & raporAccess)
+  const isAdminOrKurikulum = useMemo(
+    () => isPrivilegedRaporRole(user, activeRole),
+    [user, activeRole]
+  );
 
   // 1. Initial Data Loading
   useEffect(() => {
     async function init() {
       setIsLoading(true);
       try {
-        const [years, sems, allClasses, eSettings, sIdent] = await Promise.all([
+        const [years, sems, allClasses, eSettings, sIdent, resolvedTid] = await Promise.all([
           academicYearService.getAcademicYears(),
           semesterService.getSemesters(),
           classService.getClasses(),
           eRaporService.getSettings(),
-          schoolIdentityService.getIdentity()
+          schoolIdentityService.getIdentity(),
+          resolveCanonicalTeacherId(user)
         ]);
 
         setAcademicYears(years);
         setSemesters(sems);
+        setAllMasterClasses(allClasses);
+        setCanonicalTeacherId(resolvedTid);
 
         const activeYr = years.find((y) => y.isActive) || years[0];
         const activeSem = sems.find((s) => s.isActive) || sems[0];
@@ -139,38 +122,49 @@ export default function ERaporStudentBiodataPage() {
 
         setPrintConfig(eSettings);
         setSchoolIdentity(sIdent);
-
-        // Class Selection Logic with Canonical Homeroom Verification (SIMAK — E-RAPOR MENU RBAC-2)
-        if (!isAdminOrKurikulum) {
-          const assignedClasses = homeroomService.filterAssignedClassesSync(
-            user,
-            allClasses,
-            activeYr
-          );
-          setClasses(assignedClasses);
-          if (assignedClasses.length > 0) {
-            setSelectedClassId(assignedClasses[0].id!);
-          } else {
-            setSelectedClassId("");
-          }
-        } else {
-          setClasses(allClasses);
-          if (allClasses.length > 0) setSelectedClassId(allClasses[0].id!);
-        }
+        setIsMasterLoaded(true);
       } catch (e) {
         console.error("Error initializing student biodata page:", e);
         toast("Gagal memuat master data biodata siswa.", "error");
+        setIsMasterLoaded(true);
       } finally {
         setIsLoading(false);
       }
     }
     init();
-  }, [user, isAdminOrKurikulum]);
+  }, [user]);
+
+  const classes = useMemo(() => {
+    if (!isMasterLoaded) return [];
+    const targetYr = academicYears.find((y) => y.id === selectedAcademicYearId) || null;
+    return resolveAuthorizedRaporClasses({
+      user,
+      activeRole,
+      allClasses: allMasterClasses,
+      targetAcademicYear: targetYr,
+      canonicalTeacherId
+    }).allowedClasses;
+  }, [isMasterLoaded, academicYears, selectedAcademicYearId, user, activeRole, allMasterClasses, canonicalTeacherId]);
+
+  const isHomeroomTeacher = !isAdminOrKurikulum && classes.length > 0;
+  const canAccess = isAdminOrKurikulum || isHomeroomTeacher;
+
+  useEffect(() => {
+    if (!isMasterLoaded) return;
+    if (classes.length > 0) {
+      if (!classes.some((c) => c.id === selectedClassId)) {
+        setSelectedClassId(classes[0].id!);
+      }
+    } else {
+      setSelectedClassId("");
+      setStudents([]);
+    }
+  }, [isMasterLoaded, classes, selectedClassId]);
 
   // 2. Fetch Students when selectedClassId changes
   useEffect(() => {
     async function loadStudents() {
-      if (!selectedClassId) {
+      if (!selectedClassId || (!isAdminOrKurikulum && !classes.some((c) => c.id === selectedClassId))) {
         setStudents([]);
         return;
       }
@@ -185,7 +179,7 @@ export default function ERaporStudentBiodataPage() {
       }
     }
     loadStudents();
-  }, [selectedClassId]);
+  }, [selectedClassId, isAdminOrKurikulum, classes]);
 
   // Calculate Completeness for all students in the class
   const studentCompletenessList = useMemo(() => {

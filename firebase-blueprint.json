@@ -155,6 +155,74 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "employeeId", "employeeName", "employeeType", "leaveType", "startDate", "endDate", "reason", "status", "createdBy", "createdAt"]
+    },
+    "ERaporAssessment": {
+      "title": "ERaporAssessment",
+      "description": "Nilai mata pelajaran umum per santri per semester",
+      "type": "object",
+      "properties": {
+        "academicYearId": { "type": "string" },
+        "semesterId": { "type": "string" },
+        "classId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "tpScores": { "type": "array" },
+        "utsScore": { "type": "number" },
+        "sasScore": { "type": "number" },
+        "finalScore": { "type": "number" },
+        "status": { "type": "string", "enum": ["BELUM_LENGKAP", "LENGKAP"] }
+      },
+      "required": ["academicYearId", "semesterId", "classId", "subjectId", "studentId", "status"]
+    },
+    "ERaporPondokAssessment": {
+      "title": "ERaporPondokAssessment",
+      "description": "Nilai mata pelajaran kepesantrenan/pondok per santri per semester",
+      "type": "object",
+      "properties": {
+        "academicYearId": { "type": "string" },
+        "semesterId": { "type": "string" },
+        "classId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "dailyScores": { "type": "array" },
+        "utsScore": { "type": "number" },
+        "semesterScore": { "type": "number" },
+        "score": { "type": "number" },
+        "ketercapaian": { "type": "string" },
+        "status": { "type": "string", "enum": ["BELUM_LENGKAP", "LENGKAP"] }
+      },
+      "required": ["academicYearId", "semesterId", "classId", "subjectId", "studentId", "status"]
+    },
+    "ERaporPondokScheme": {
+      "title": "ERaporPondokScheme",
+      "description": "Konfigurasi skema komponen penilaian mapel kepesantrenan per kelas",
+      "type": "object",
+      "properties": {
+        "academicYearId": { "type": "string" },
+        "semesterId": { "type": "string" },
+        "classId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "hasDaily": { "type": "boolean" },
+        "dailyCount": { "type": "number" },
+        "hasUts": { "type": "boolean" },
+        "hasSemester": { "type": "boolean" }
+      },
+      "required": ["academicYearId", "semesterId", "classId", "subjectId"]
+    },
+    "ERaporClassVerification": {
+      "title": "ERaporClassVerification",
+      "description": "Status verifikasi dan penguncian rapor kelas oleh Wali Kelas",
+      "type": "object",
+      "properties": {
+        "academicYearId": { "type": "string" },
+        "semesterId": { "type": "string" },
+        "classId": { "type": "string" },
+        "homeroomTeacherId": { "type": "string" },
+        "status": { "type": "string", "enum": ["DRAFT", "TERVERIFIKASI", "LOCKED"] }
+      },
+      "required": ["academicYearId", "semesterId", "classId", "status"]
     }
   },
   "firestore": {
@@ -213,6 +281,22 @@
     "employee_leaves": {
       "schema": "EmployeeLeave",
       "description": "Koleksi pencatatan cuti resmi guru dan staf SIMAK"
+    },
+    "e_rapor_assessments": {
+      "schema": "ERaporAssessment",
+      "description": "Koleksi nilai e-Rapor mata pelajaran umum per kelas dan santri"
+    },
+    "e_rapor_pondok_assessments": {
+      "schema": "ERaporPondokAssessment",
+      "description": "Koleksi nilai e-Rapor mata pelajaran kepesantrenan per kelas dan santri"
+    },
+    "e_rapor_pondok_schemes": {
+      "schema": "ERaporPondokScheme",
+      "description": "Koleksi skema penilaian fleksibel mapel kepesantrenan per kelas"
+    },
+    "e_rapor_class_verifications": {
+      "schema": "ERaporClassVerification",
+      "description": "Koleksi status verifikasi/penguncian e-Rapor oleh Wali Kelas"
     }
   }
 }

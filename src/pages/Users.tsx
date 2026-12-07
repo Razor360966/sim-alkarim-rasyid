@@ -14,6 +14,7 @@ import {
   UserMinus, 
   Edit2, 
   Eye, 
+  EyeOff,
   RefreshCw, 
   Filter, 
   Mail,
@@ -94,8 +95,16 @@ export default function Users() {
     enabled: activeTab === "audit"
   });
 
-  const isAuthorized = currentLoggedUser?.role === "admin" || currentLoggedUser?.role === "operator" || currentLoggedUser?.role === "ketua yayasan";
+  const isAuthorized =
+    currentLoggedUser?.role === "admin" ||
+    currentLoggedUser?.role === "operator" ||
+    currentLoggedUser?.role === "ketua yayasan" ||
+    (currentLoggedUser?.roles || []).some(r => r.toLowerCase() === "admin");
   const isReadOnly = currentLoggedUser?.role === "ketua yayasan";
+  const isAdminOnly =
+    !isReadOnly &&
+    (currentLoggedUser?.role?.toLowerCase() === "admin" ||
+      (currentLoggedUser?.roles || []).some(r => r.toLowerCase() === "admin"));
 
   // State management
   const [search, setSearch] = useState("");
@@ -203,6 +212,13 @@ export default function Users() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isStatusOpen, setIsStatusOpen] = useState(false);
   const [userToDelete, setUserToDelete] = useState<UserSystem | null>(null);
+  const [resetTargetUser, setResetTargetUser] = useState<UserSystem | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState("");
+  const [resetConfirmPassword, setResetConfirmPassword] = useState("");
+  const [showResetNewPassword, setShowResetNewPassword] = useState(false);
+  const [showResetConfirmPassword, setShowResetConfirmPassword] = useState(false);
+  const [resetFormError, setResetFormError] = useState<string | null>(null);
+  const [isResetConfirmStep, setIsResetConfirmStep] = useState(false);
 
   // Import/Export modal states
   const [isImportOpen, setIsImportOpen] = useState(false);
@@ -423,20 +439,79 @@ export default function Users() {
     }
   };
 
-  const handleResetPassword = async (user: UserSystem) => {
-    if (isReadOnly) {
-      toast("Akses ditolak: Peran Ketua Yayasan hanya memiliki hak akses Baca-Saja (Read-Only) untuk monitoring.", "error");
+  const handleOpenResetPasswordModal = (user: UserSystem) => {
+    if (!isAdminOnly) {
+      toast("Akses ditolak: Hanya Admin yang diizinkan mereset password pengguna.", "error");
       return;
     }
-    const confirmReset = window.confirm(
-      `Apakah Anda yakin ingin menyetel ulang sandi ${user.name} ke Kata Sandi Default Sistem? Kredensial akun di Firebase Authentication akan dikembalikan ke sandi awal dan pengguna wajib mengganti kata sandi pada login berikutnya.`
-    );
-    if (!confirmReset) return;
+    setResetTargetUser(user);
+    setResetNewPassword("");
+    setResetConfirmPassword("");
+    setShowResetNewPassword(false);
+    setShowResetConfirmPassword(false);
+    setResetFormError(null);
+    setIsResetConfirmStep(false);
+  };
+
+  const handleCloseResetPasswordModal = (force = false) => {
+    if (isResettingPassword && !force) return;
+    setResetTargetUser(null);
+    setResetNewPassword("");
+    setResetConfirmPassword("");
+    setShowResetNewPassword(false);
+    setShowResetConfirmPassword(false);
+    setResetFormError(null);
+    setIsResetConfirmStep(false);
+  };
+
+  const handleResetPasswordNextStep = (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetFormError(null);
+
+    if (!isAdminOnly) {
+      setResetFormError("Akses ditolak: Hanya Admin yang diizinkan mereset password pengguna.");
+      return;
+    }
+    if (!resetTargetUser) return;
+
+    if (!resetNewPassword || resetNewPassword.trim().length === 0) {
+      setResetFormError("Password baru wajib diisi dan tidak boleh hanya berisi spasi.");
+      return;
+    }
+    if (resetNewPassword.length < 6) {
+      setResetFormError("Password baru minimal 6 karakter.");
+      return;
+    }
+    if (resetNewPassword.length > 128) {
+      setResetFormError("Password baru maksimal 128 karakter.");
+      return;
+    }
+    if (!resetConfirmPassword) {
+      setResetFormError("Konfirmasi password baru wajib diisi.");
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setResetFormError("Konfirmasi password baru tidak sama.");
+      return;
+    }
+
+    setIsResetConfirmStep(true);
+  };
+
+  const handleConfirmResetPasswordSubmit = async () => {
+    if (!isAdminOnly || !resetTargetUser || isResettingPassword) return;
+    setResetFormError(null);
 
     try {
-      await resetUserPassword(user.userId);
-    } catch (err) {
-      console.error(err);
+      await resetUserPassword({
+        targetUid: resetTargetUser.userId,
+        newPassword: resetNewPassword,
+        confirmPassword: resetConfirmPassword,
+      });
+      handleCloseResetPasswordModal(true);
+    } catch (err: any) {
+      setIsResetConfirmStep(false);
+      setResetFormError(err?.message || "Gagal memperbarui password pengguna.");
     }
   };
 
@@ -1273,12 +1348,12 @@ const confirmDeleteAccount = async () => {
                                 </button>
                               )}
 
-                              {/* Reset Sandi */}
-                              {!isReadOnly && (
+                              {/* Reset Password (Khusus Admin) */}
+                              {isAdminOnly && (
                                 <button
-                                  onClick={() => handleResetPassword(item)}
-                                  className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-500 dark:text-slate-400 hover:text-amber-600 cursor-pointer"
-                                  title="Reset Akun ke Sandi Default Sistem"
+                                  onClick={() => handleOpenResetPasswordModal(item)}
+                                  className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-800 hover:bg-amber-50 dark:hover:bg-amber-950/20 text-slate-500 dark:text-slate-400 hover:text-amber-600 cursor-pointer"
+                                  title="Reset Password Pengguna (Khusus Admin)"
                                 >
                                   <KeyRound className="h-3.5 w-3.5" />
                                 </button>
@@ -2591,6 +2666,199 @@ const confirmDeleteAccount = async () => {
                       className="w-full py-2 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 font-bold text-xs rounded-xl text-center text-slate-700 dark:text-slate-300 cursor-pointer"
                     >
                       Tutup & Selesai
+                    </button>
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* RESET PASSWORD ADMIN MODAL */}
+      <AnimatePresence>
+        {resetTargetUser && isAdminOnly && (
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-zinc-900 border border-slate-250 dark:border-zinc-800 rounded-3xl w-full max-w-md p-6 shadow-2xl text-slate-900 dark:text-zinc-50"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-zinc-800 pb-4 mb-4">
+                <div className="flex items-center gap-2">
+                  <div className="h-8 w-8 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 flex items-center justify-center text-amber-600 dark:text-amber-400">
+                    <KeyRound className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold tracking-tight">Reset Password Pengguna</h3>
+                    <p className="text-[10px] text-slate-400">Otorisasi Khusus Admin</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleCloseResetPasswordModal()}
+                  disabled={isResettingPassword}
+                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer disabled:opacity-50"
+                >
+                  <XCircle className="h-5 w-5" />
+                </button>
+              </div>
+
+              {/* Target User Summary */}
+              <div className="bg-slate-50 dark:bg-zinc-950 border border-slate-100 dark:border-zinc-800 rounded-2xl p-3.5 mb-4 space-y-2">
+                <div>
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
+                    Pengguna Target
+                  </span>
+                  <span className="text-xs font-bold text-slate-900 dark:text-white block mt-0.5">
+                    {getTeacherFullName(resetTargetUser.teacherId, resetTargetUser.name)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
+                    Email Login
+                  </span>
+                  <span className="text-xs font-mono text-slate-700 dark:text-zinc-300 block mt-0.5 break-all">
+                    {resetTargetUser.email || "-"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
+                    Peran Akun
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {(resetTargetUser.roles || [resetTargetUser.role]).map((r) => (
+                      <span
+                        key={r}
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-[9px] font-bold border capitalize ${getRoleBadgeStyle(r)}`}
+                      >
+                        {capitalizeRole(r)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {resetFormError && (
+                <div className="mb-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300 text-xs flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{resetFormError}</span>
+                </div>
+              )}
+
+              {!isResetConfirmStep ? (
+                <form onSubmit={handleResetPasswordNextStep} className="space-y-4">
+                  <div>
+                    <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
+                      Password Baru
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showResetNewPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        required
+                        disabled={isResettingPassword}
+                        value={resetNewPassword}
+                        onChange={(e) => {
+                          setResetNewPassword(e.target.value);
+                          if (resetFormError) setResetFormError(null);
+                        }}
+                        placeholder="Minimal 6 karakter"
+                        className="w-full text-xs font-semibold pl-3.5 pr-10 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-amber-500/25 text-slate-900 dark:text-white disabled:opacity-50"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowResetNewPassword((prev) => !prev)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 cursor-pointer"
+                        title={showResetNewPassword ? "Sembunyikan password" : "Tampilkan password"}
+                      >
+                        {showResetNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
+                      Konfirmasi Password Baru
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showResetConfirmPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        required
+                        disabled={isResettingPassword}
+                        value={resetConfirmPassword}
+                        onChange={(e) => {
+                          setResetConfirmPassword(e.target.value);
+                          if (resetFormError) setResetFormError(null);
+                        }}
+                        placeholder="Ulangi password baru"
+                        className="w-full text-xs font-semibold pl-3.5 pr-10 py-2.5 bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-800 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-amber-500/25 text-slate-900 dark:text-white disabled:opacity-50"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowResetConfirmPassword((prev) => !prev)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 cursor-pointer"
+                        title={showResetConfirmPassword ? "Sembunyikan password" : "Tampilkan password"}
+                      >
+                        {showResetConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-slate-400 mt-1.5 leading-relaxed">
+                      Minimal 6 karakter. Password baru tidak disimpan dalam database maupun riwayat aktivitas.
+                    </p>
+                  </div>
+
+                  <div className="mt-6 flex justify-end gap-2 text-xs font-semibold pt-4 border-t border-slate-100 dark:border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => handleCloseResetPasswordModal()}
+                      disabled={isResettingPassword}
+                      className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-600 dark:text-slate-300 rounded-xl cursor-pointer disabled:opacity-50"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isResettingPassword}
+                      className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      Lanjutkan Konfirmasi
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-4">
+                  <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                    <p className="font-bold mb-1">Konfirmasi Perubahan Password</p>
+                    <p>
+                      Password login untuk{" "}
+                      <strong>{getTeacherFullName(resetTargetUser.teacherId, resetTargetUser.name)}</strong>{" "}
+                      (<span className="font-mono">{resetTargetUser.email}</span>) akan langsung diperbarui.
+                      UID, email, peran, dan data profil akun tidak akan diubah.
+                    </p>
+                  </div>
+
+                  <div className="mt-6 flex justify-end gap-2 text-xs font-semibold pt-4 border-t border-slate-100 dark:border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => setIsResetConfirmStep(false)}
+                      disabled={isResettingPassword}
+                      className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-600 dark:text-slate-300 rounded-xl cursor-pointer disabled:opacity-50"
+                    >
+                      Kembali
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmResetPasswordSubmit}
+                      disabled={isResettingPassword}
+                      className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {isResettingPassword && (
+                        <div className="h-3 w-3 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                      )}
+                      {isResettingPassword ? "Memproses..." : "Ya, Simpan Password Baru"}
                     </button>
                   </div>
                 </div>

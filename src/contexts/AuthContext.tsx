@@ -115,6 +115,7 @@ const buildProfile = async (dbUser: any): Promise<UserProfile> => {
 
 interface AuthContextType {
   user: UserProfile | null;
+  activeRole: string | null;
   loading: boolean;
   login: (identifier: string, password: string) => Promise<UserProfile>;
   register: (email: string, password: string, displayName: string, role: string) => Promise<UserProfile>;
@@ -259,6 +260,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const dbUser = await userService.getUser(user.uid);
         if (dbUser) {
           const mappedProfile = await buildProfile(dbUser);
+          const storedActiveRole = localStorage.getItem(`active_role_${mappedProfile.uid}`);
+          if (storedActiveRole && mappedProfile.roles?.includes(storedActiveRole)) {
+            mappedProfile.role = storedActiveRole;
+          }
           setUser(mappedProfile);
         }
       } catch (err) {
@@ -297,7 +302,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, refreshProfile, switchRole }}>
+    <AuthContext.Provider value={{ user, activeRole: user?.role || null, loading, login, register, logout, refreshProfile, switchRole }}>
       {children}
     </AuthContext.Provider>
   );

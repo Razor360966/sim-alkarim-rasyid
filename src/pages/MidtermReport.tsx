@@ -19,10 +19,11 @@ import {
 import { AcademicYear, Semester, Class, Teacher, Subject } from "../types";
 import { ERaporSettingsConfig } from "../types/eRapor.types";
 import { AppConfig } from "../config/appConfig";
-import { homeroomService } from "../services/homeroom.service";
+import { homeroomService, resolveCanonicalTeacherId } from "../services/homeroom.service";
 import { teacherService } from "../services/teacherService";
 import { subjectService } from "../services/subjectService";
 import { formatTeacherFullNameWithTitles } from "../utils/teacherFilterHelper";
+import { isPrivilegedRaporRole, resolveAuthorizedRaporClasses } from "../utils/raporAccess";
 import { MidtermStudentReportPrintable } from "../components/MidtermStudentReportPrintable";
 import { MidtermPrintSettingsModal } from "../components/MidtermPrintSettingsModal";
 import { midtermPrintSettingsService } from "../services/midtermPrintSettings.service";
@@ -53,16 +54,18 @@ import {
 } from "lucide-react";
 
 export default function MidtermReport() {
-  const { user } = useAuth();
+  const { user, activeRole } = useAuth();
   const { toast } = useToast();
   const { identity } = useSchoolIdentity();
 
   // Master Filter State
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [semesters, setSemesters] = useState<Semester[]>([]);
-  const [classes, setClasses] = useState<Class[]>([]);
+  const [allValidClasses, setAllValidClasses] = useState<Class[]>([]);
+  const [canonicalTeacherId, setCanonicalTeacherId] = useState<string | null>(null);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [allSubjects, setAllSubjects] = useState<Subject[]>([]);
+  const [isMasterLoaded, setIsMasterLoaded] = useState<boolean>(false);
 
   // Selected Filter State
   const [selectedAcademicYearId, setSelectedAcademicYearId] = useState<string>("");
@@ -100,29 +103,23 @@ export default function MidtermReport() {
       .catch((e) => console.warn("Failed to load midterm print settings:", e));
   }, []);
 
+  const isPrivilegedUser = useMemo(
+    () => isPrivilegedRaporRole(user, activeRole),
+    [user, activeRole]
+  );
 
-  const handleOpenSingleStudentPrint = (studentId: string) => {
-    setSelectedStudentForPrintId(studentId);
-    setPrintMode("SINGLE");
-    setIsPrintModalOpen(true);
-  };
-
-  const handleOpenBatchPrint = () => {
-    setPrintMode("BATCH");
-    setIsPrintModalOpen(true);
-  };
-
-  // 1. Initial Master Data Loading
+  // 1. Initial Master Data Loading (without exposing all classes to non-privileged state)
   useEffect(() => {
     let isMounted = true;
     async function loadMasterFilters() {
       try {
-        const [yearList, semList, classList, teacherList, subjectList] = await Promise.all([
+        const [yearList, semList, classList, teacherList, subjectList, resolvedTid] = await Promise.all([
           academicYearService.getAcademicYears(),
           semesterService.getSemesters(),
           classService.getClasses(),
           teacherService.getTeachers().catch(() => []),
-          subjectService.getSubjects().catch(() => [])
+          subjectService.getSubjects().catch(() => []),
+          resolveCanonicalTeacherId(user)
         ]);
 
         if (!isMounted) return;
@@ -131,10 +128,10 @@ export default function MidtermReport() {
         setSemesters(semList);
         setTeachers(teacherList);
         setAllSubjects(subjectList);
+        setCanonicalTeacherId(resolvedTid);
 
-        // Filter active classes (not soft deleted)
         const validClasses = classList.filter((c) => c.status === "Aktif" && !c.isDeleted);
-        setClasses(validClasses);
+        setAllValidClasses(validClasses);
 
         // Resolve default Academic Year & Semester
         const activeYr = yearList.find((y) => y.isActive) || yearList[0];
@@ -142,42 +139,12 @@ export default function MidtermReport() {
 
         if (activeYr) setSelectedAcademicYearId(activeYr.id!);
         if (activeSem) setSelectedSemesterId(activeSem.id!);
-
-        // Canonical Homeroom Teacher Verification & Scoping (SIMAK — E-RAPOR MENU RBAC-2)
-        const isPrivileged = [
-          "admin",
-          "operator",
-          "kepala sekolah",
-          "wakil kepala sekolah",
-          "pimpinan",
-          "ketua yayasan"
-        ].some((r) =>
-          (user?.role || "").toLowerCase().includes(r) ||
-          (user?.roles || []).some((x) => x.toLowerCase().includes(r))
-        );
-
-        if (isPrivileged) {
-          setClasses(validClasses);
-          if (validClasses.length > 0) {
-            setSelectedClassId(validClasses[0].id!);
-          }
-        } else {
-          const assignedClasses = homeroomService.filterAssignedClassesSync(
-            user,
-            validClasses,
-            activeYr
-          );
-          setClasses(assignedClasses);
-          if (assignedClasses.length > 0) {
-            setSelectedClassId(assignedClasses[0].id!);
-          } else {
-            setSelectedClassId("");
-          }
-        }
+        setIsMasterLoaded(true);
       } catch (err) {
         console.error("Error loading master filters for Midterm Report:", err);
         if (isMounted) {
           setError("Gagal memuat data master filter. Silakan muat ulang halaman.");
+          setIsMasterLoaded(true);
         }
       }
     }
@@ -188,27 +155,64 @@ export default function MidtermReport() {
     };
   }, [user]);
 
-  // Classes filtered by the selected Academic Year
-  const availableClasses = useMemo(() => {
-    if (!selectedAcademicYearId) return classes;
-    const filtered = classes.filter((c) => !c.academicYearId || c.academicYearId === selectedAcademicYearId);
-    return filtered.length > 0 ? filtered : classes;
-  }, [classes, selectedAcademicYearId]);
+  // Dynamically scope classes based on selected academic year & canonical homeroom role
+  const classes = useMemo(() => {
+    if (!isMasterLoaded) return [];
+    const selectedYearObj = academicYears.find((y) => y.id === selectedAcademicYearId) || null;
+    const scoped = resolveAuthorizedRaporClasses({
+      user,
+      activeRole,
+      allClasses: allValidClasses,
+      targetAcademicYear: selectedYearObj,
+      canonicalTeacherId
+    });
+    return scoped.allowedClasses;
+  }, [isMasterLoaded, academicYears, selectedAcademicYearId, user, activeRole, allValidClasses, canonicalTeacherId]);
 
-  // Adjust selected class when availableClasses changes
+  const availableClasses = classes;
+
+  // Keep selectedClassId strictly inside authorized classes
   useEffect(() => {
+    if (!isMasterLoaded) return;
     if (availableClasses.length > 0) {
       const exists = availableClasses.some((c) => c.id === selectedClassId);
       if (!exists) {
         setSelectedClassId(availableClasses[0].id!);
       }
+    } else {
+      setSelectedClassId("");
+      setReportContext(null);
     }
-  }, [availableClasses, selectedClassId]);
+  }, [isMasterLoaded, availableClasses, selectedClassId]);
+
+  const handleOpenSingleStudentPrint = (studentId: string) => {
+    if (!isPrivilegedUser && !availableClasses.some((c) => c.id === selectedClassId)) {
+      toast("Akses ditolak untuk kelas yang dipilih.", "error");
+      return;
+    }
+    setSelectedStudentForPrintId(studentId);
+    setPrintMode("SINGLE");
+    setIsPrintModalOpen(true);
+  };
+
+  const handleOpenBatchPrint = () => {
+    if (!isPrivilegedUser && !availableClasses.some((c) => c.id === selectedClassId)) {
+      toast("Akses ditolak untuk kelas yang dipilih.", "error");
+      return;
+    }
+    setPrintMode("BATCH");
+    setIsPrintModalOpen(true);
+  };
 
   // 2. Fetch Midterm Report Data from Service
   const fetchReportData = async () => {
     if (!selectedAcademicYearId || !selectedSemesterId || !selectedClassId) {
-      toast("Harap lengkapi pilihan Tahun Ajaran, Semester, dan Kelas.", "warning");
+      return;
+    }
+
+    if (!isPrivilegedUser && !availableClasses.some((c) => c.id === selectedClassId)) {
+      setReportContext(null);
+      setError("Akses Ditolak: Anda hanya dapat mengakses kelas yang menjadi tanggung jawab Anda sebagai Wali Kelas.");
       return;
     }
 
@@ -248,10 +252,10 @@ export default function MidtermReport() {
 
   // Auto-fetch whenever filters change
   useEffect(() => {
-    if (selectedAcademicYearId && selectedSemesterId && selectedClassId) {
+    if (isMasterLoaded && selectedAcademicYearId && selectedSemesterId && selectedClassId) {
       fetchReportData();
     }
-  }, [selectedAcademicYearId, selectedSemesterId, selectedClassId, reportType]);
+  }, [isMasterLoaded, selectedAcademicYearId, selectedSemesterId, selectedClassId, reportType]);
 
   // Reset Filters to default
   const handleResetFilters = () => {
@@ -410,19 +414,7 @@ export default function MidtermReport() {
     };
   }, [reportContext]);
 
-  const isPrivilegedUser = [
-    "admin",
-    "operator",
-    "kepala sekolah",
-    "wakil kepala sekolah",
-    "pimpinan",
-    "ketua yayasan"
-  ].some((r) =>
-    (user?.role || "").toLowerCase().includes(r) ||
-    (user?.roles || []).some((x) => x.toLowerCase().includes(r))
-  );
-
-  if (!isPrivilegedUser && classes.length === 0 && !isLoading) {
+  if (isMasterLoaded && !isPrivilegedUser && classes.length === 0 && !isLoading) {
     return (
       <div className="min-h-[60vh] flex items-center justify-center p-4">
         <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl max-w-lg w-full p-8 text-center shadow-lg space-y-4">
@@ -604,12 +596,17 @@ export default function MidtermReport() {
           {/* Kelas */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-600 dark:text-zinc-400">
-              Kelas / Rombel
+              Kelas / Rombel {!isPrivilegedUser && "(Terkunci — Wali Kelas)"}
             </label>
             <select
               value={selectedClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
-              className="w-full text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 p-2.5 text-slate-800 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+              onChange={(e) => {
+                const nextId = e.target.value;
+                if (!isPrivilegedUser && !availableClasses.some((c) => c.id === nextId)) return;
+                setSelectedClassId(nextId);
+              }}
+              disabled={!isPrivilegedUser && availableClasses.length <= 1}
+              className="w-full text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 p-2.5 text-slate-800 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 disabled:opacity-80 disabled:cursor-not-allowed"
             >
               {availableClasses.map((cls) => (
                 <option key={cls.id} value={cls.id}>

@@ -1,14 +1,17 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { eRaporService, DEFAULT_RAPOR_SETTINGS } from "../services/eRapor.service";
 import { ERaporSettingsConfig } from "../types/eRapor.types";
-import { Settings, Save, AlertCircle, CheckCircle2, Lock, Unlock, Printer, Sliders } from "lucide-react";
+import { isPrivilegedRaporRole } from "../utils/raporAccess";
+import { Settings, Save, AlertCircle, CheckCircle2, Lock, Unlock, Printer, Sliders, ShieldAlert, LayoutDashboard } from "lucide-react";
 import { ERaporPrintSettingsPanel } from "../components/ERaporPrintSettingsPanel";
 
 export default function ERaporSettingsPage() {
-  const { user } = useAuth();
+  const { user, activeRole } = useAuth();
   const { toast } = useToast();
+  const isPrivileged = useMemo(() => isPrivilegedRaporRole(user, activeRole), [user, activeRole]);
 
   const [activeTab, setActiveTab] = useState<"BOBOT" | "CETAK">("BOBOT");
   const [config, setConfig] = useState<ERaporSettingsConfig>(DEFAULT_RAPOR_SETTINGS);
@@ -16,6 +19,10 @@ export default function ERaporSettingsPage() {
   const [isSaving, setIsSaving] = useState<boolean>(false);
 
   useEffect(() => {
+    if (!isPrivileged) {
+      setIsLoading(false);
+      return;
+    }
     async function loadConfig() {
       try {
         const cfg = await eRaporService.getSettings();
@@ -28,12 +35,42 @@ export default function ERaporSettingsPage() {
       }
     }
     loadConfig();
-  }, []);
+  }, [isPrivileged]);
+
+  if (!isPrivileged) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center p-4">
+        <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl max-w-lg w-full p-8 text-center shadow-lg space-y-5">
+          <div className="w-16 h-16 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 rounded-2xl flex items-center justify-center mx-auto border border-rose-200 dark:border-rose-900">
+            <ShieldAlert className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-xl font-bold text-slate-800 dark:text-zinc-100">
+              Akses Khusus Admin & Kurikulum
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-zinc-400 leading-relaxed">
+              Pengaturan bobot, periode input, dan cetak e-Rapor hanya dapat diakses oleh Admin, Operator, atau Tim Kurikulum.
+            </p>
+          </div>
+          <div className="pt-2 flex justify-center">
+            <Link
+              to="/"
+              className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-slate-700 dark:text-zinc-200 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors"
+            >
+              <LayoutDashboard className="w-4 h-4" />
+              Ke Dashboard
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const totalWeight = Number(config.tpWeight || 0) + Number(config.utsWeight || 0) + Number(config.sasWeight || 0);
   const isValidWeight = totalWeight === 100;
 
   const handleSave = async () => {
+    if (!isPrivileged) return;
     if (!isValidWeight) {
       toast("Total persentase bobot penilaian harus tepat 100%.", "error");
       return;

@@ -185,6 +185,52 @@ service cloud.firestore {
         );
     }
 
+    function isGuruRole() {
+      return isAuthenticated() && hasUserDoc() && (
+        getUserRole() in ['guru', 'Guru', 'GURU', 'guru halaqoh', 'Guru Halaqoh', 'guru_halaqoh'] ||
+        getUserRoles().hasAny(['guru', 'Guru', 'GURU', 'guru halaqoh', 'Guru Halaqoh', 'guru_halaqoh'])
+      );
+    }
+
+    function isPrivilegedRapor() {
+      return isAdminOrOperator() || isCurriculumStaff() || isLeadershipOrEvaluator();
+    }
+
+    function isTeacherFieldOwner(data) {
+      return isAuthenticated() && (
+        data.get('teacherId', '') == request.auth.uid ||
+        (hasUserDoc() && (
+          (getUserTeacherId() != '' && data.get('teacherId', '') == getUserTeacherId()) ||
+          (getUserData().get('userId', '') != '' && data.get('teacherId', '') == getUserData().get('userId', ''))
+        ))
+      );
+    }
+
+    function hasExplicitAssignedTeacher(ayId, semId, subId, clsId) {
+      let assignPath = /databases/$(database)/documents/teacher_assignments/$(ayId + '_' + semId + '_' + subId + '_' + clsId);
+      return exists(assignPath) &&
+        get(assignPath).data.get('isActive', true) != false &&
+        get(assignPath).data.get('teacherId', '') is string &&
+        get(assignPath).data.get('teacherId', '').size() > 0;
+    }
+
+    function isSubjectTeacherAssigned(ayId, semId, subId, clsId) {
+      let assignPath = /databases/$(database)/documents/teacher_assignments/$(ayId + '_' + semId + '_' + subId + '_' + clsId);
+      return isAuthenticated() &&
+        ayId is string && ayId.size() > 0 &&
+        semId is string && semId.size() > 0 &&
+        subId is string && subId.size() > 0 &&
+        clsId is string && clsId.size() > 0 &&
+        hasExplicitAssignedTeacher(ayId, semId, subId, clsId) &&
+        (
+          get(assignPath).data.get('teacherId', '') == request.auth.uid ||
+          (hasUserDoc() && (
+            (getUserTeacherId() != '' && get(assignPath).data.get('teacherId', '') == getUserTeacherId()) ||
+            (getUserData().get('userId', '') != '' && get(assignPath).data.get('teacherId', '') == getUserData().get('userId', ''))
+          ))
+        );
+    }
+
     // =========================================================================
     // 1. USERS & ACCESS CONTROL (IMMUTABLE PRIVILEGES)
     // =========================================================================
@@ -821,40 +867,225 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 15. E-RAPOR ASSESSMENTS, SCHEMES & VERIFICATIONS
+    // 15. E-RAPOR ASSESSMENTS, SCHEMES & VERIFICATIONS (HARDENED CLASS RBAC)
     // =========================================================================
     match /e_rapor_assessments/{docId} {
-      allow read: if isAuthenticated();
+      allow get: if isAuthenticated() && (
+        resource == null ||
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId) ||
+        (
+          isGuruRole() && (
+            isTeacherFieldOwner(resource.data) ||
+            isSubjectTeacherAssigned(
+              resource.data.academicYearId,
+              resource.data.semesterId,
+              resource.data.subjectId,
+              resource.data.classId
+            )
+          )
+        )
+      );
+      allow list: if isAuthenticated() && (
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId) ||
+        (
+          isGuruRole() &&
+          isSubjectTeacherAssigned(
+            resource.data.academicYearId,
+            resource.data.semesterId,
+            resource.data.subjectId,
+            resource.data.classId
+          )
+        )
+      );
       allow create, update: if isAuthenticated() && (
-        isAdminOrOperator() ||
-        !isClassVerificationLocked(request.resource.data.academicYearId, request.resource.data.semesterId, request.resource.data.classId)
+        isPrivilegedRapor() ||
+        (
+          isGuruRole() &&
+          request.resource.data.academicYearId is string && request.resource.data.academicYearId.size() > 0 &&
+          request.resource.data.semesterId is string && request.resource.data.semesterId.size() > 0 &&
+          request.resource.data.classId is string && request.resource.data.classId.size() > 0 &&
+          request.resource.data.subjectId is string && request.resource.data.subjectId.size() > 0 &&
+          !isClassVerificationLocked(
+            request.resource.data.academicYearId,
+            request.resource.data.semesterId,
+            request.resource.data.classId
+          ) &&
+          (
+            isSubjectTeacherAssigned(
+              request.resource.data.academicYearId,
+              request.resource.data.semesterId,
+              request.resource.data.subjectId,
+              request.resource.data.classId
+            ) ||
+            (
+              !hasExplicitAssignedTeacher(
+                request.resource.data.academicYearId,
+                request.resource.data.semesterId,
+                request.resource.data.subjectId,
+                request.resource.data.classId
+              ) &&
+              isTeacherFieldOwner(request.resource.data)
+            )
+          )
+        )
       );
       allow delete: if isAdminOrOperator();
     }
 
     match /e_rapor_pondok_assessments/{docId} {
-      allow read: if isAuthenticated();
+      allow get: if isAuthenticated() && (
+        resource == null ||
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId) ||
+        (
+          isGuruRole() && (
+            isTeacherFieldOwner(resource.data) ||
+            isSubjectTeacherAssigned(
+              resource.data.academicYearId,
+              resource.data.semesterId,
+              resource.data.subjectId,
+              resource.data.classId
+            )
+          )
+        )
+      );
+      allow list: if isAuthenticated() && (
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId) ||
+        (
+          isGuruRole() &&
+          isSubjectTeacherAssigned(
+            resource.data.academicYearId,
+            resource.data.semesterId,
+            resource.data.subjectId,
+            resource.data.classId
+          )
+        )
+      );
       allow create, update: if isAuthenticated() && (
-        isAdminOrOperator() ||
-        !isClassVerificationLocked(request.resource.data.academicYearId, request.resource.data.semesterId, request.resource.data.classId)
+        isPrivilegedRapor() ||
+        (
+          isGuruRole() &&
+          request.resource.data.academicYearId is string && request.resource.data.academicYearId.size() > 0 &&
+          request.resource.data.semesterId is string && request.resource.data.semesterId.size() > 0 &&
+          request.resource.data.classId is string && request.resource.data.classId.size() > 0 &&
+          request.resource.data.subjectId is string && request.resource.data.subjectId.size() > 0 &&
+          !isClassVerificationLocked(
+            request.resource.data.academicYearId,
+            request.resource.data.semesterId,
+            request.resource.data.classId
+          ) &&
+          (
+            isSubjectTeacherAssigned(
+              request.resource.data.academicYearId,
+              request.resource.data.semesterId,
+              request.resource.data.subjectId,
+              request.resource.data.classId
+            ) ||
+            (
+              !hasExplicitAssignedTeacher(
+                request.resource.data.academicYearId,
+                request.resource.data.semesterId,
+                request.resource.data.subjectId,
+                request.resource.data.classId
+              ) &&
+              isTeacherFieldOwner(request.resource.data)
+            )
+          )
+        )
       );
       allow delete: if isAdminOrOperator();
     }
 
     match /e_rapor_pondok_schemes/{docId} {
-      allow read: if isAuthenticated();
+      allow get: if isAuthenticated() && (
+        resource == null ||
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId) ||
+        (
+          isGuruRole() && (
+            isTeacherFieldOwner(resource.data) ||
+            isSubjectTeacherAssigned(
+              resource.data.academicYearId,
+              resource.data.semesterId,
+              resource.data.subjectId,
+              resource.data.classId
+            )
+          )
+        )
+      );
+      allow list: if isAuthenticated() && (
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId) ||
+        (
+          isGuruRole() &&
+          isSubjectTeacherAssigned(
+            resource.data.academicYearId,
+            resource.data.semesterId,
+            resource.data.subjectId,
+            resource.data.classId
+          )
+        )
+      );
       allow create, update: if isAuthenticated() && (
-        isAdminOrOperator() ||
-        !isClassVerificationLocked(request.resource.data.academicYearId, request.resource.data.semesterId, request.resource.data.classId)
+        isPrivilegedRapor() ||
+        (
+          isGuruRole() &&
+          request.resource.data.academicYearId is string && request.resource.data.academicYearId.size() > 0 &&
+          request.resource.data.semesterId is string && request.resource.data.semesterId.size() > 0 &&
+          request.resource.data.classId is string && request.resource.data.classId.size() > 0 &&
+          request.resource.data.subjectId is string && request.resource.data.subjectId.size() > 0 &&
+          !isClassVerificationLocked(
+            request.resource.data.academicYearId,
+            request.resource.data.semesterId,
+            request.resource.data.classId
+          ) &&
+          (
+            isSubjectTeacherAssigned(
+              request.resource.data.academicYearId,
+              request.resource.data.semesterId,
+              request.resource.data.subjectId,
+              request.resource.data.classId
+            ) ||
+            (
+              !hasExplicitAssignedTeacher(
+                request.resource.data.academicYearId,
+                request.resource.data.semesterId,
+                request.resource.data.subjectId,
+                request.resource.data.classId
+              ) &&
+              isTeacherFieldOwner(request.resource.data)
+            )
+          )
+        )
       );
       allow delete: if isAdminOrOperator();
     }
 
     match /e_rapor_extracurricular_assessments/{docId} {
-      allow read: if isAuthenticated();
+      allow get: if isAuthenticated() && (
+        resource == null ||
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId) ||
+        isGuruRole()
+      );
+      allow list: if isAuthenticated() && (
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId) ||
+        isGuruRole()
+      );
       allow create, update: if isAuthenticated() && (
-        isAdminOrOperator() ||
-        !isClassVerificationLocked(request.resource.data.academicYearId, request.resource.data.semesterId, request.resource.data.classId)
+        isPrivilegedRapor() ||
+        (
+          isGuruRole() &&
+          !isClassVerificationLocked(
+            request.resource.data.academicYearId,
+            request.resource.data.semesterId,
+            request.resource.data.classId
+          )
+        )
       );
       allow delete: if isAdminOrOperator();
     }
@@ -862,9 +1093,8 @@ service cloud.firestore {
     match /e_rapor_tps/{docId} {
       allow read: if isAuthenticated();
       allow create, update: if isAuthenticated() && (
-        isAdminOrOperator() ||
-        isCurriculumStaff() ||
-        ((getUserRole() in ['guru', 'Guru'] || getUserRoles().hasAny(['guru', 'Guru'])) && (
+        isPrivilegedRapor() ||
+        (isGuruRole() && (
           !('classId' in request.resource.data) || 
           request.resource.data.classId == "" || 
           !isClassVerificationLocked(request.resource.data.academicYearId, request.resource.data.semesterId, request.resource.data.classId)
@@ -879,23 +1109,59 @@ service cloud.firestore {
     }
 
     match /e_rapor_historical_assessments/{docId} {
-      allow read: if isAuthenticated();
-      allow write: if isAdminOrOperator();
+      allow get: if isAuthenticated() && (
+        resource == null ||
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId)
+      );
+      allow list: if isAuthenticated() && (
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId)
+      );
+      allow create, update: if isAuthenticated() && (
+        isPrivilegedRapor() ||
+        (
+          request.resource.data.classId is string &&
+          request.resource.data.classId.size() > 0 &&
+          isHomeroomOfClass(request.resource.data.classId)
+        )
+      );
+      allow delete: if isAdminOrOperator();
     }
 
     match /e_rapor_class_verifications/{docId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && (
-        isAdminOrOperator() ||
-        request.auth.uid == request.resource.data.homeroomTeacherId ||
-        (hasUserDoc() && getUserTeacherId() == request.resource.data.homeroomTeacherId)
+      allow get: if isAuthenticated() && (
+        resource == null ||
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId) ||
+        isGuruRole()
       );
+      allow list: if isAuthenticated() && (
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId)
+      );
+      allow create, update: if isAuthenticated() && (
+        isPrivilegedRapor() ||
+        (
+          request.resource.data.classId is string &&
+          request.resource.data.classId.size() > 0 &&
+          isHomeroomOfClass(request.resource.data.classId)
+        )
+      );
+      allow delete: if isAdminOrOperator();
     }
 
     match /e_rapor_grade_change_requests/{docId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated();
-      allow update: if isAdminOrOperator();
+      allow read: if isAuthenticated() && (
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId) ||
+        isTeacherFieldOwner(resource.data)
+      );
+      allow create: if isAuthenticated() && (isPrivilegedRapor() || isGuruRole());
+      allow update: if isAuthenticated() && (
+        isPrivilegedRapor() ||
+        isHomeroomOfClass(resource.data.classId)
+      );
       allow delete: if isAdminOrOperator();
     }
 

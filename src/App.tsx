@@ -80,6 +80,7 @@ const ERaporStudentBiodataPage = lazyRetry(() => import("./pages/ERaporStudentBi
 const ERaporLegerPage = lazyRetry(() => import("./pages/ERaporLegerPage"), "ERaporLegerPage");
 const ERaporExecutiveDashboard = lazyRetry(() => import("./pages/ERaporExecutiveDashboard"), "ERaporExecutiveDashboard");
 const ERaporSettingsPage = lazyRetry(() => import("./pages/ERaporSettingsPage"), "ERaporSettingsPage");
+const GradeCompletenessMonitoring = lazyRetry(() => import("./pages/GradeCompletenessMonitoring"), "GradeCompletenessMonitoring");
 const MidtermReportPage = lazyRetry(() => import("./pages/MidtermReport"), "MidtermReport");
 const HalaqohAttendanceRecapPage = lazyRetry(() => import("./pages/HalaqohAttendanceRecap"), "HalaqohAttendanceRecap");
 const AboutApp = lazyRetry(() => import("./pages/AboutApp"), "AboutApp");
@@ -220,6 +221,14 @@ export default function App() {
                             </HomeroomRouteGuard>
                           }
                         />
+                        <Route
+                          path="e-rapor/monitoring-nilai"
+                          element={
+                            <HomeroomRouteGuard>
+                              <GradeCompletenessMonitoring />
+                            </HomeroomRouteGuard>
+                          }
+                        />
                         <Route path="e-rapor/leger" element={<ERaporLegerPage />} />
                         <Route
                           path="rapor-tengah-semester"
@@ -237,8 +246,22 @@ export default function App() {
                             </HomeroomRouteGuard>
                           }
                         />
-                        <Route path="e-rapor/dashboard" element={<ERaporExecutiveDashboard />} />
-                        <Route path="e-rapor/settings" element={<ERaporSettingsPage />} />
+                        <Route
+                          path="e-rapor/dashboard"
+                          element={
+                            <HomeroomRouteGuard mode="privileged">
+                              <ERaporExecutiveDashboard />
+                            </HomeroomRouteGuard>
+                          }
+                        />
+                        <Route
+                          path="e-rapor/settings"
+                          element={
+                            <HomeroomRouteGuard mode="privileged">
+                              <ERaporSettingsPage />
+                            </HomeroomRouteGuard>
+                          }
+                        />
                       </Route>
 
                       {/* 404 Catch All Route */}
