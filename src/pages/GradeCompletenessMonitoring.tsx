@@ -30,6 +30,7 @@ import {
   ClipboardCheck,
   Download,
   Eye,
+  FileSpreadsheet,
   FileText,
   Filter,
   Info,
@@ -41,6 +42,7 @@ import {
   UserCheck,
   Users
 } from "lucide-react";
+import { exportGradeCompletenessExcel } from "../utils/excel/gradeCompletenessMonitoring.export";
 
 type CategoryFilter = "ALL" | "UMUM" | "KEPESANTRENAN";
 type StatusFilter = "ALL" | GradeMonitoringStatus;
@@ -107,6 +109,7 @@ export default function GradeCompletenessMonitoring() {
   // Monitoring data
   const [monitoringData, setMonitoringData] = useState<ClassMonitoringResult | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
 
@@ -526,6 +529,57 @@ export default function GradeCompletenessMonitoring() {
     toast("Rekap monitoring berhasil diunduh (CSV).", "success");
   };
 
+  const handleExportExcel = async () => {
+    if (!selectedAcademicYearId || !selectedSemesterId || !selectedClassId) {
+      toast("Pilih Tahun Pelajaran, Semester, dan Kelas terlebih dahulu.", "error");
+      return;
+    }
+
+    if (
+      !isPrivilegedUser &&
+      !authorizedClasses.some((c) => (c.id || c.classId) === selectedClassId)
+    ) {
+      toast(
+        "Akses Ditolak: Anda hanya dapat mengunduh rekap kelas tanggung jawab Anda sebagai Wali Kelas.",
+        "error"
+      );
+      return;
+    }
+
+    setIsExportingExcel(true);
+    try {
+      const canReuseCurrent =
+        monitoringData !== null &&
+        monitoringData.reportKind === "RAPOR_SEMESTER" &&
+        monitoringData.classId === selectedClassId &&
+        monitoringData.academicYearId === selectedAcademicYearId &&
+        monitoringData.semesterId === selectedSemesterId;
+
+      const semesterResult = canReuseCurrent
+        ? monitoringData
+        : await gradeCompletenessMonitoringService.getClassMonitoring({
+            academicYearId: selectedAcademicYearId,
+            semesterId: selectedSemesterId,
+            classId: selectedClassId,
+            reportKind: "RAPOR_SEMESTER",
+            currentUser: user,
+            activeRole,
+            canonicalTeacherId,
+            targetAcademicYear: selectedAcademicYear,
+            academicYearName: selectedAcademicYear?.name || selectedAcademicYear?.year,
+            semesterName: selectedSemester?.name
+          });
+
+      const fileName = await exportGradeCompletenessExcel(semesterResult);
+      toast(`Rekap Excel berhasil diunduh (${fileName}).`, "success");
+    } catch (err: any) {
+      console.error("Error exporting monitoring Excel:", err);
+      toast(err?.message || "Gagal membuat file Excel rekap kelengkapan nilai.", "error");
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
   // Unauthorized empty state for non-privileged user without active homeroom assignment
   if (isMasterLoaded && !isPrivilegedUser && authorizedClasses.length === 0) {
     return (
@@ -605,9 +659,28 @@ export default function GradeCompletenessMonitoring() {
           </button>
           <button
             type="button"
+            onClick={handleExportExcel}
+            disabled={
+              isLoading ||
+              isExportingExcel ||
+              !selectedClassId ||
+              !selectedAcademicYearId ||
+              !selectedSemesterId
+            }
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer disabled:opacity-50"
+          >
+            {isExportingExcel ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+            )}
+            Unduh Rekap Excel (.xlsx)
+          </button>
+          <button
+            type="button"
             onClick={handleExportCsv}
             disabled={!monitoringData || isLoading}
-            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer disabled:opacity-50"
+            className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white hover:bg-slate-50 dark:bg-zinc-900 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
             Unduh Rekap CSV
