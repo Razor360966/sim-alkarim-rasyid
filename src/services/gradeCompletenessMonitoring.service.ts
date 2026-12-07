@@ -8,9 +8,12 @@
  * 1. Strictly Read-Only: tidak pernah melakukan write/set/add/update/delete ke Firestore.
  * 2. Strictly Class-Scoped: memvalidasi hak akses kelas (Wali Kelas vs Admin/Kurikulum)
  *    sebelum memuat data nilai kelas.
- * 3. Nilai numerik 0 ("0" / 0) adalah nilai SAH dan dihitung TERISI.
- *    Hanya null, undefined, "", whitespace, atau NaN yang dihitung BELUM DIISI.
- * 4. Isolasi penuh antara e-Rapor Semester (UMUM & KEPESANTRENAN) dan Rapor Bayangan (UTS).
+ * 3. Pada e-Rapor Semester:
+ *    - Mapel Umum dinyatakan LENGKAP hanya jika nilai UTS > 0 DAN SAS > 0
+ *      (TP bersifat opsional / tidak menjadi syarat kelengkapan).
+ *    - Nilai 0, "0", null, undefined, "", atau whitespace dianggap BELUM LENGKAP / BELUM TERISI.
+ * 4. Pada Rapor Bayangan / UTS (RAPOR_BAYANGAN): aturan tetap (UTS >= 0).
+ * 5. Isolasi penuh antara e-Rapor Semester (UMUM & KEPESANTRENAN) dan Rapor Bayangan (UTS).
  */
 
 import {
@@ -58,6 +61,7 @@ export interface MonitoringComponentItem {
   label: string;
   value: number | string | null;
   isFilled: boolean;
+  isRequired?: boolean;
 }
 
 export interface StudentSubjectCompletenessDetail {
@@ -188,6 +192,15 @@ export function normalizeNumericScore(val: unknown): number | null {
 }
 
 /**
+ * Pure helper: Checks if a numeric score is filled AND strictly greater than 0.
+ * 0, "0", negative values, null, undefined, "", whitespace, boolean, and NaN return false.
+ */
+export function isPositiveNumericScoreFilled(val: unknown): boolean {
+  const num = normalizeNumericScore(val);
+  return num !== null && num > 0;
+}
+
+/**
  * Pure helper: Checks if a text field (e.g. ketercapaian) has non-empty content.
  */
 export function isNonEmptyText(val: unknown): boolean {
@@ -228,11 +241,11 @@ export interface EvaluatedCellResult {
 
 /**
  * Pure evaluator for e-Rapor Semester — Mata Pelajaran UMUM.
- * Required components:
- *  - All configured TPs (from `e_rapor_tps` or existing `assessment.tpScores`)
- *  - UTS (`utsScore`)
- *  - SAS (`sasScore`)
- * Note: Numeric 0 is treated as filled.
+ * Aturan final kelengkapan:
+ *  - LENGKAP hanya jika nilai UTS > 0 DAN nilai SAS > 0.
+ *  - Nilai 0 / "0" / null / undefined / "" / whitespace = TIDAK LENGKAP.
+ *  - Nilai TP bersifat opsional (tetap ditampilkan read-only jika ada,
+ *    namun tidak menjadi syarat kelengkapan).
  */
 export function evaluateUmumStudentCompleteness(
   assessment: Partial<ERaporAssessment> | null | undefined,
@@ -242,10 +255,41 @@ export function evaluateUmumStudentCompleteness(
   const missingComponents: string[] = [];
   let filledComponents = 0;
 
+  const utsVal = normalizeNumericScore(assessment?.utsScore);
+  const isUtsValid = isPositiveNumericScoreFilled(assessment?.utsScore);
+  if (isUtsValid) {
+    filledComponents++;
+  } else {
+    missingComponents.push(utsVal !== null && utsVal <= 0 ? "UTS (= 0)" : "UTS");
+  }
+  components.push({
+    key: "uts",
+    label: "UTS",
+    value: utsVal,
+    isFilled: isUtsValid,
+    isRequired: true
+  });
+
+  const sasVal = normalizeNumericScore(assessment?.sasScore);
+  const isSasValid = isPositiveNumericScoreFilled(assessment?.sasScore);
+  if (isSasValid) {
+    filledComponents++;
+  } else {
+    missingComponents.push(sasVal !== null && sasVal <= 0 ? "SAS (= 0)" : "SAS");
+  }
+  components.push({
+    key: "sas",
+    label: "SAS",
+    value: sasVal,
+    isFilled: isSasValid,
+    isRequired: true
+  });
+
   const activeConfiguredTps = (configuredTps || []).filter(
     (tp) => (tp as any)?.active !== false
   );
   const savedTpScores = Array.isArray(assessment?.tpScores) ? assessment!.tpScores : [];
+  let hasAnyTpInput = false;
 
   if (activeConfiguredTps.length > 0) {
     activeConfiguredTps.forEach((tp, idx) => {
@@ -256,77 +300,47 @@ export function evaluateUmumStudentCompleteness(
           (item.tpCode && tpCode && item.tpCode.trim().toLowerCase() === tpCode.trim().toLowerCase())
       );
       const scoreVal = normalizeNumericScore(matched?.score);
-      const isFilled = scoreVal !== null;
-      if (isFilled) {
-        filledComponents++;
-      } else {
-        missingComponents.push(tpCode);
+      const isTpFilled = scoreVal !== null;
+      if (isTpFilled) {
+        hasAnyTpInput = true;
       }
       components.push({
         key: `tp_${tp.id || tpCode || idx}`,
         label: tpCode,
         value: scoreVal,
-        isFilled
+        isFilled: isTpFilled,
+        isRequired: false
       });
     });
   } else if (savedTpScores.length > 0) {
     savedTpScores.forEach((item, idx) => {
       const tpCode = item.tpCode || `TP ${idx + 1}`;
       const scoreVal = normalizeNumericScore(item.score);
-      const isFilled = scoreVal !== null;
-      if (isFilled) {
-        filledComponents++;
-      } else {
-        missingComponents.push(tpCode);
+      const isTpFilled = scoreVal !== null;
+      if (isTpFilled) {
+        hasAnyTpInput = true;
       }
       components.push({
         key: `tp_${item.tpId || tpCode || idx}`,
         label: tpCode,
         value: scoreVal,
-        isFilled
+        isFilled: isTpFilled,
+        isRequired: false
       });
     });
-  } else {
-    // Neither configured TPs nor saved TP scores exist yet: TP is still missing
-    missingComponents.push("TP Belum Diinput");
-    components.push({
-      key: "tp_unconfigured",
-      label: "TP",
-      value: null,
-      isFilled: false
-    });
   }
 
-  const utsVal = normalizeNumericScore(assessment?.utsScore);
-  const isUtsFilled = utsVal !== null;
-  if (isUtsFilled) {
-    filledComponents++;
-  } else {
-    missingComponents.push("UTS");
-  }
-  components.push({
-    key: "uts",
-    label: "UTS",
-    value: utsVal,
-    isFilled: isUtsFilled
-  });
+  const totalRequiredComponents = 2;
+  const hasAnyRawScoreInput = utsVal !== null || sasVal !== null || hasAnyTpInput;
 
-  const sasVal = normalizeNumericScore(assessment?.sasScore);
-  const isSasFilled = sasVal !== null;
-  if (isSasFilled) {
-    filledComponents++;
+  let status: GradeMonitoringStatus;
+  if (isUtsValid && isSasValid) {
+    status = "LENGKAP";
+  } else if (!hasAnyRawScoreInput) {
+    status = "BELUM_DIINPUT";
   } else {
-    missingComponents.push("SAS");
+    status = "BELUM_LENGKAP";
   }
-  components.push({
-    key: "sas",
-    label: "SAS",
-    value: sasVal,
-    isFilled: isSasFilled
-  });
-
-  const totalRequiredComponents = components.length;
-  const status = resolveMonitoringStatus(filledComponents, totalRequiredComponents);
 
   return {
     status,
@@ -348,6 +362,7 @@ export function evaluateUmumStudentCompleteness(
 /**
  * Pure evaluator for e-Rapor Semester — Mata Pelajaran KEPESANTRENAN (Pondok).
  * Uses configured ERaporPondokScheme (or assessment.schemeSnapshot) active components + ketercapaian.
+ * Numeric components require value > 0 (0 is flagged as incomplete).
  * Falls back cleanly for legacy assessments without scheme.
  */
 export function evaluatePondokStudentCompleteness(
@@ -358,6 +373,7 @@ export function evaluatePondokStudentCompleteness(
   const components: MonitoringComponentItem[] = [];
   const missingComponents: string[] = [];
   let filledComponents = 0;
+  let hasAnyRawInput = false;
 
   const hasActiveScheme = Boolean(
     effectiveScheme &&
@@ -375,55 +391,62 @@ export function evaluatePondokStudentCompleteness(
       for (let i = 0; i < count; i++) {
         const label = labels[i] || `PH ${i + 1}`;
         const val = normalizeNumericScore(dailyScores[i]);
-        const isFilled = val !== null;
+        if (val !== null) hasAnyRawInput = true;
+        const isFilled = val !== null && val > 0;
         if (isFilled) {
           filledComponents++;
         } else {
-          missingComponents.push(label);
+          missingComponents.push(val !== null && val <= 0 ? `${label} (= 0)` : label);
         }
         components.push({
           key: `ph_${i + 1}`,
           label,
           value: val,
-          isFilled
+          isFilled,
+          isRequired: true
         });
       }
     }
 
     if (effectiveScheme.hasUts) {
       const utsVal = normalizeNumericScore(assessment?.utsScore);
-      const isFilled = utsVal !== null;
+      if (utsVal !== null) hasAnyRawInput = true;
+      const isFilled = utsVal !== null && utsVal > 0;
       if (isFilled) {
         filledComponents++;
       } else {
-        missingComponents.push("UTS");
+        missingComponents.push(utsVal !== null && utsVal <= 0 ? "UTS (= 0)" : "UTS");
       }
       components.push({
         key: "uts",
         label: "UTS",
         value: utsVal,
-        isFilled
+        isFilled,
+        isRequired: true
       });
     }
 
     if (effectiveScheme.hasSemester) {
       const semVal = normalizeNumericScore(assessment?.semesterScore);
-      const isFilled = semVal !== null;
+      if (semVal !== null) hasAnyRawInput = true;
+      const isFilled = semVal !== null && semVal > 0;
       if (isFilled) {
         filledComponents++;
       } else {
-        missingComponents.push("Semesteran");
+        missingComponents.push(semVal !== null && semVal <= 0 ? "Semesteran (= 0)" : "Semesteran");
       }
       components.push({
         key: "semester",
         label: "Semesteran",
         value: semVal,
-        isFilled
+        isFilled,
+        isRequired: true
       });
     }
 
     const ketercapaianFilled = isNonEmptyText(assessment?.ketercapaian);
     if (ketercapaianFilled) {
+      hasAnyRawInput = true;
       filledComponents++;
     } else {
       missingComponents.push("Ketercapaian");
@@ -432,27 +455,31 @@ export function evaluatePondokStudentCompleteness(
       key: "ketercapaian",
       label: "Ketercapaian",
       value: isNonEmptyText(assessment?.ketercapaian) ? assessment!.ketercapaian!.trim() : null,
-      isFilled: ketercapaianFilled
+      isFilled: ketercapaianFilled,
+      isRequired: true
     });
   } else {
     // Legacy or no scheme configured yet
     const rawScore = assessment?.finalScore ?? assessment?.score;
     const scoreVal = normalizeNumericScore(rawScore);
-    const isScoreFilled = scoreVal !== null;
+    if (scoreVal !== null) hasAnyRawInput = true;
+    const isScoreFilled = scoreVal !== null && scoreVal > 0;
     if (isScoreFilled) {
       filledComponents++;
     } else {
-      missingComponents.push("Nilai Akhir");
+      missingComponents.push(scoreVal !== null && scoreVal <= 0 ? "Nilai Akhir (= 0)" : "Nilai Akhir");
     }
     components.push({
       key: "final_score",
       label: "Nilai Akhir",
       value: scoreVal,
-      isFilled: isScoreFilled
+      isFilled: isScoreFilled,
+      isRequired: true
     });
 
     const ketercapaianFilled = isNonEmptyText(assessment?.ketercapaian);
     if (ketercapaianFilled) {
+      hasAnyRawInput = true;
       filledComponents++;
     } else {
       missingComponents.push("Ketercapaian");
@@ -461,12 +488,21 @@ export function evaluatePondokStudentCompleteness(
       key: "ketercapaian",
       label: "Ketercapaian",
       value: isNonEmptyText(assessment?.ketercapaian) ? assessment!.ketercapaian!.trim() : null,
-      isFilled: ketercapaianFilled
+      isFilled: ketercapaianFilled,
+      isRequired: true
     });
   }
 
   const totalRequiredComponents = components.length;
-  const status = resolveMonitoringStatus(filledComponents, totalRequiredComponents);
+  let status: GradeMonitoringStatus;
+  if (totalRequiredComponents > 0 && filledComponents >= totalRequiredComponents) {
+    status = "LENGKAP";
+  } else if (!hasAnyRawInput) {
+    status = "BELUM_DIINPUT";
+  } else {
+    status = "BELUM_LENGKAP";
+  }
+
   const resolvedFinalScore = normalizeNumericScore(assessment?.finalScore ?? assessment?.score);
 
   return {

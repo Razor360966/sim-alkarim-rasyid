@@ -625,7 +625,7 @@ export default function GradeCompletenessMonitoring() {
             </span>
             <p className="text-xs text-slate-600 dark:text-zinc-400">
               {reportKind === "RAPOR_SEMESTER"
-                ? "Memeriksa kelengkapan seluruh TP, UTS, & SAS (Umum) serta komponen skema & ketercapaian (Kepesantrenan)."
+                ? "Mapel Umum dinyatakan lengkap jika UTS > 0 dan SAS > 0 (TP bersifat opsional). Mapel Kepesantrenan memeriksa komponen skema aktif (> 0) & ketercapaian."
                 : "Memeriksa kelengkapan nilai UTS murni untuk Rapor Bayangan / Rapor Tengah Semester."}
             </p>
           </div>
@@ -941,25 +941,35 @@ export default function GradeCompletenessMonitoring() {
                             </td>
                             <td className="p-3">
                               <div className="flex flex-wrap gap-1.5">
-                                {row.components.map((comp) => (
-                                  <span
-                                    key={comp.key}
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
-                                      comp.isFilled
-                                        ? "bg-slate-50 text-slate-700 border-slate-200 dark:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700"
-                                        : "bg-rose-50/70 text-rose-600 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-900"
-                                    }`}
-                                  >
-                                    <span>{comp.label}:</span>
-                                    <span className="font-bold">
-                                      {comp.key === "ketercapaian"
-                                        ? comp.isFilled
-                                          ? "Terisi"
-                                          : "Kosong"
-                                        : formatScoreDisplay(comp.value)}
+                                {row.components.map((comp) => {
+                                  const isOptional = comp.isRequired === false;
+                                  const chipTone = isOptional
+                                    ? "bg-slate-50/60 text-slate-500 border-slate-200/80 dark:bg-zinc-800/50 dark:text-zinc-400 dark:border-zinc-700/70"
+                                    : comp.isFilled
+                                    ? "bg-slate-50 text-slate-700 border-slate-200 dark:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700"
+                                    : "bg-rose-50/70 text-rose-600 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-900";
+
+                                  return (
+                                    <span
+                                      key={comp.key}
+                                      title={
+                                        isOptional
+                                          ? "TP bersifat opsional (tidak menjadi syarat kelengkapan)"
+                                          : undefined
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${chipTone}`}
+                                    >
+                                      <span>{comp.label}:</span>
+                                      <span className="font-bold">
+                                        {comp.key === "ketercapaian"
+                                          ? comp.isFilled
+                                            ? "Terisi"
+                                            : "Kosong"
+                                          : formatScoreDisplay(comp.value)}
+                                      </span>
                                     </span>
-                                  </span>
-                                ))}
+                                  );
+                                })}
                               </div>
                             </td>
                             <td className="p-3 text-center font-extrabold text-slate-800 dark:text-zinc-100">
@@ -1097,25 +1107,35 @@ export default function GradeCompletenessMonitoring() {
                             </td>
                             <td className="p-3">
                               <div className="flex flex-wrap gap-1.5">
-                                {row.components.map((comp) => (
-                                  <span
-                                    key={comp.key}
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
-                                      comp.isFilled
-                                        ? "bg-slate-50 text-slate-700 border-slate-200 dark:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700"
-                                        : "bg-rose-50/70 text-rose-600 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-900"
-                                    }`}
-                                  >
-                                    <span>{comp.label}:</span>
-                                    <span className="font-bold">
-                                      {comp.key === "ketercapaian"
-                                        ? comp.isFilled
-                                          ? "Terisi"
-                                          : "Kosong"
-                                        : formatScoreDisplay(comp.value)}
+                                {row.components.map((comp) => {
+                                  const isOptional = comp.isRequired === false;
+                                  const chipTone = isOptional
+                                    ? "bg-slate-50/60 text-slate-500 border-slate-200/80 dark:bg-zinc-800/50 dark:text-zinc-400 dark:border-zinc-700/70"
+                                    : comp.isFilled
+                                    ? "bg-slate-50 text-slate-700 border-slate-200 dark:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700"
+                                    : "bg-rose-50/70 text-rose-600 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-900";
+
+                                  return (
+                                    <span
+                                      key={comp.key}
+                                      title={
+                                        isOptional
+                                          ? "TP bersifat opsional (tidak menjadi syarat kelengkapan)"
+                                          : undefined
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${chipTone}`}
+                                    >
+                                      <span>{comp.label}:</span>
+                                      <span className="font-bold">
+                                        {comp.key === "ketercapaian"
+                                          ? comp.isFilled
+                                            ? "Terisi"
+                                            : "Kosong"
+                                          : formatScoreDisplay(comp.value)}
+                                      </span>
                                     </span>
-                                  </span>
-                                ))}
+                                  );
+                                })}
                               </div>
                             </td>
                             <td className="p-3 text-center font-extrabold text-slate-800 dark:text-zinc-100">
