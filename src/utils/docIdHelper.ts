@@ -79,3 +79,20 @@ export function buildPondokAssessmentDocId(
     sanitizeDocIdPart(studentId)
   ].join("_");
 }
+
+export function buildAssessmentDocId(
+  academicYearId: string,
+  semesterId: string,
+  classId: string,
+  subjectId: string,
+  studentId: string
+): string {
+  return [
+    sanitizeDocIdPart(academicYearId),
+    sanitizeDocIdPart(semesterId),
+    sanitizeDocIdPart(classId),
+    sanitizeDocIdPart(subjectId),
+    sanitizeDocIdPart(studentId)
+  ].join("_");
+}
+

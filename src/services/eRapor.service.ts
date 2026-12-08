@@ -46,12 +46,13 @@ import { teacherAssignmentService } from "./teacherAssignment.service";
 import { getSubjectGroupType, isSubjectReportVisible } from "../utils/subjectHelper";
 import {
   sanitizeDocIdPart,
+  buildAssessmentDocId,
   buildPondokSchemeDocId,
   buildPondokAssessmentDocId,
   buildClassVerificationDocId
 } from "../utils/docIdHelper";
 
-export { buildPondokSchemeDocId, buildPondokAssessmentDocId, buildClassVerificationDocId };
+export { buildAssessmentDocId, buildPondokSchemeDocId, buildPondokAssessmentDocId, buildClassVerificationDocId };
 
 const COLLECTION_TPS = "e_rapor_tps";
 const COLLECTION_ASSESSMENTS = "e_rapor_assessments";
@@ -172,6 +173,44 @@ export interface PondokCalculationResult {
   isComplete: boolean;
 }
 
+export function normalizeRaporScore(val: unknown): number | null {
+  if (val === null || val === undefined || typeof val === "boolean") return null;
+  if (typeof val === "string" && val.trim() === "") return null;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function validateRaporWeights(
+  tpWeight: unknown,
+  utsWeight: unknown,
+  sasWeight: unknown
+): { tpWeight: number; utsWeight: number; sasWeight: number } {
+  const parseWeight = (val: unknown, label: string): number => {
+    if (val === "" || val === null || val === undefined || typeof val === "boolean") {
+      throw new Error(`Bobot ${label} wajib diisi berupa angka 0–100.`);
+    }
+    const num = Number(val);
+    if (!Number.isFinite(num)) {
+      throw new Error(`Bobot ${label} harus berupa angka yang valid.`);
+    }
+    if (num < 0 || num > 100) {
+      throw new Error(`Bobot ${label} harus berada pada rentang 0% sampai 100%.`);
+    }
+    return num;
+  };
+
+  const tp = parseWeight(tpWeight, "TP");
+  const uts = parseWeight(utsWeight, "UTS");
+  const sas = parseWeight(sasWeight, "SAS");
+  const total = Math.round((tp + uts + sas) * 10000) / 10000;
+
+  if (Math.abs(total - 100) > 0.0001) {
+    throw new Error(`Total persentase bobot penilaian harus tepat 100% (saat ini: ${total}%).`);
+  }
+
+  return { tpWeight: tp, utsWeight: uts, sasWeight: sas };
+}
+
 /**
  * Pure calculation function for flexible Pondok evaluation scheme (Tahap 5A).
  * Does not perform any Firestore or side-effect operations.
@@ -181,21 +220,23 @@ export function calculatePondokAssessmentResult(
 ): PondokCalculationResult {
   const { scheme, dailyScores, utsScore, semesterScore } = input;
 
-  const validateScore = (val: number | null | undefined, label: string) => {
-    if (val !== null && val !== undefined) {
-      if (isNaN(val) || val < 0 || val > 100) {
+  const validateScore = (val: unknown, label: string): number | null => {
+    const num = normalizeRaporScore(val);
+    if (num !== null) {
+      if (num < 0 || num > 100) {
         throw new Error(`Nilai ${label} tidak valid (${val}). Nilai harus berada pada rentang 0–100.`);
       }
     }
+    return num;
   };
 
-  if (dailyScores && Array.isArray(dailyScores)) {
-    dailyScores.forEach((s, idx) => validateScore(s, `PH ${idx + 1}`));
-  }
-  validateScore(utsScore, "UTS");
-  validateScore(semesterScore, "Semesteran");
+  const normalizedDaily = Array.isArray(dailyScores)
+    ? dailyScores.map((s, idx) => validateScore(s, `PH ${idx + 1}`))
+    : [];
+  const normUts = validateScore(utsScore, "UTS");
+  const normSemester = validateScore(semesterScore, "Semesteran");
 
-  // 1. Hitung Rata-Rata PH (dailyAverage) & kelengkapan PH
+  // 1. Hitung Rata-Rata PH (dailyAverage) & kelengkapan PH (> 0 wajib untuk LENGKAP; 0 mentah tetap dipertahankan)
   let dailyAverage: number | null = null;
   let dailyComplete = true;
 
@@ -204,9 +245,12 @@ export function calculatePondokAssessmentResult(
     const expectedCount = Math.min(10, Math.max(1, scheme.dailyCount));
 
     for (let i = 0; i < expectedCount; i++) {
-      const s = dailyScores ? dailyScores[i] : undefined;
-      if (s !== null && s !== undefined && !isNaN(s)) {
-        validScores.push(Number(s));
+      const s = normalizedDaily[i] ?? null;
+      if (s !== null) {
+        validScores.push(s);
+        if (s <= 0) {
+          dailyComplete = false;
+        }
       } else {
         dailyComplete = false;
       }
@@ -224,18 +268,18 @@ export function calculatePondokAssessmentResult(
     dailyComplete = true;
   }
 
-  // 2. Cek kelengkapan UTS
+  // 2. Cek kelengkapan UTS (0 mentah tetap valid secara numerik, namun > 0 wajib untuk LENGKAP)
   let utsComplete = true;
-  const isUtsFilled = utsScore !== null && utsScore !== undefined && !isNaN(utsScore);
+  const isUtsFilled = normUts !== null;
   if (scheme.hasUts) {
-    utsComplete = isUtsFilled;
+    utsComplete = normUts !== null && normUts > 0;
   }
 
   // 3. Cek kelengkapan Semesteran
   let semesterComplete = true;
-  const isSemesterFilled = semesterScore !== null && semesterScore !== undefined && !isNaN(semesterScore);
+  const isSemesterFilled = normSemester !== null;
   if (scheme.hasSemester) {
-    semesterComplete = isSemesterFilled;
+    semesterComplete = normSemester !== null && normSemester > 0;
   }
 
   // Status kelengkapan keseluruhan
@@ -245,24 +289,32 @@ export function calculatePondokAssessmentResult(
   // 4. Hitung Nilai Akhir (finalScore) hanya dari komponen aktif
   let finalScore: number | null = null;
   const hasDailyFilled = scheme.hasDaily && dailyAverage !== null;
+  const hasActiveUtsFilled = scheme.hasUts && isUtsFilled;
+  const hasActiveSemFilled = scheme.hasSemester && isSemesterFilled;
 
-  if (!hasDailyFilled && !isUtsFilled && !isSemesterFilled) {
+  if (!hasDailyFilled && !hasActiveUtsFilled && !hasActiveSemFilled) {
     finalScore = null;
   } else {
-    const wDaily = scheme.hasDaily ? scheme.weights.daily : 0;
-    const wUts = scheme.hasUts ? scheme.weights.uts : 0;
-    const wSem = scheme.hasSemester ? scheme.weights.semester : 0;
+    const rawDailyW = Number(scheme.weights?.daily);
+    const rawUtsW = Number(scheme.weights?.uts);
+    const rawSemW = Number(scheme.weights?.semester);
+    const wDaily = scheme.hasDaily && Number.isFinite(rawDailyW) ? rawDailyW : 0;
+    const wUts = scheme.hasUts && Number.isFinite(rawUtsW) ? rawUtsW : 0;
+    const wSem = scheme.hasSemester && Number.isFinite(rawSemW) ? rawSemW : 0;
     const totalActiveWeight = wDaily + wUts + wSem;
 
     if (totalActiveWeight <= 0) {
       finalScore = null;
     } else {
       const vDaily = hasDailyFilled ? (dailyAverage as number) : 0;
-      const vUts = isUtsFilled ? Number(utsScore) : 0;
-      const vSem = isSemesterFilled ? Number(semesterScore) : 0;
+      const vUts = hasActiveUtsFilled ? (normUts as number) : 0;
+      const vSem = hasActiveSemFilled ? (normSemester as number) : 0;
 
-      const weightedSum = (vDaily * wDaily) + (vUts * wUts) + (vSem * wSem);
-      finalScore = Math.round(weightedSum / totalActiveWeight);
+      const weightedSum =
+        vDaily * (wDaily / totalActiveWeight) +
+        vUts * (wUts / totalActiveWeight) +
+        vSem * (wSem / totalActiveWeight);
+      finalScore = Math.min(100, Math.max(0, Math.round(weightedSum)));
     }
   }
 
@@ -271,6 +323,90 @@ export function calculatePondokAssessmentResult(
     finalScore,
     isComplete
   };
+}
+
+export function hasRawUmumScoreComponents(assessment: Partial<ERaporAssessment> | null | undefined): boolean {
+  if (!assessment) return false;
+  if (normalizeRaporScore(assessment.utsScore) !== null) return true;
+  if (normalizeRaporScore(assessment.sasScore) !== null) return true;
+  if (Array.isArray(assessment.tpScores)) {
+    return assessment.tpScores.some((t) => normalizeRaporScore(t?.score) !== null);
+  }
+  return false;
+}
+
+export function applyUmumSettingsToAssessment(
+  assessment: ERaporAssessment,
+  settings: ERaporSettingsConfig
+): ERaporAssessment {
+  if (!hasRawUmumScoreComponents(assessment)) {
+    return assessment;
+  }
+  const calc = eRaporService.calculateAssessmentResult(
+    assessment.tpScores || [],
+    assessment.utsScore ?? null,
+    assessment.sasScore ?? null,
+    settings
+  );
+  return {
+    ...assessment,
+    tpAverage: calc.tpAverage,
+    finalScore: calc.finalScore,
+    status: calc.status
+  };
+}
+
+export function hasRawPondokScoreComponents(assessment: Partial<ERaporPondokAssessment> | null | undefined): boolean {
+  if (!assessment) return false;
+  if (normalizeRaporScore(assessment.utsScore) !== null) return true;
+  if (normalizeRaporScore(assessment.semesterScore) !== null) return true;
+  if (Array.isArray(assessment.dailyScores)) {
+    return assessment.dailyScores.some((s) => normalizeRaporScore(s) !== null);
+  }
+  return false;
+}
+
+export function applyPondokSchemeToAssessment(
+  assessment: ERaporPondokAssessment,
+  scheme: ERaporPondokScheme | null | undefined
+): ERaporPondokAssessment {
+  const effectiveScheme = scheme || assessment.schemeSnapshot || null;
+  if (!effectiveScheme || !hasRawPondokScoreComponents(assessment)) {
+    return {
+      ...assessment,
+      finalScore: assessment.finalScore ?? assessment.score ?? null,
+      score: assessment.score ?? assessment.finalScore ?? null
+    };
+  }
+  try {
+    const calc = calculatePondokAssessmentResult({
+      scheme: effectiveScheme,
+      dailyScores: assessment.dailyScores || [],
+      utsScore: assessment.utsScore ?? null,
+      semesterScore: assessment.semesterScore ?? null
+    });
+    const hasKetercapaian = Boolean(assessment.ketercapaian && assessment.ketercapaian.trim().length > 0);
+    return {
+      ...assessment,
+      dailyAverage: calc.dailyAverage,
+      finalScore: calc.finalScore,
+      score: calc.finalScore,
+      status: calc.isComplete && hasKetercapaian ? "LENGKAP" : "BELUM_LENGKAP",
+      schemeSnapshot: {
+        hasDaily: Boolean(effectiveScheme.hasDaily),
+        dailyCount: Number(effectiveScheme.dailyCount || 0),
+        hasUts: Boolean(effectiveScheme.hasUts),
+        hasSemester: Boolean(effectiveScheme.hasSemester),
+        weights: {
+          daily: Number(effectiveScheme.weights?.daily || 0),
+          uts: Number(effectiveScheme.weights?.uts || 0),
+          semester: Number(effectiveScheme.weights?.semester || 0)
+        }
+      }
+    };
+  } catch {
+    return assessment;
+  }
 }
 
 export function classifySubjectType(data: any): "UMUM" | "PONDOK" {
@@ -378,10 +514,29 @@ export const eRaporService = {
     }
   },
 
-  async saveSettings(config: Partial<ERaporSettingsConfig>, updatedBy: string): Promise<void> {
+  async saveSettings(config: Partial<ERaporSettingsConfig>, updatedBy: string = "Admin"): Promise<void> {
+    const hasWeightUpdate =
+      config.tpWeight !== undefined ||
+      config.utsWeight !== undefined ||
+      config.sasWeight !== undefined;
+
+    let validatedPayload: Partial<ERaporSettingsConfig> = { ...config };
+    if (hasWeightUpdate) {
+      const existing = await this.getSettings();
+      const validatedWeights = validateRaporWeights(
+        config.tpWeight !== undefined ? config.tpWeight : existing.tpWeight,
+        config.utsWeight !== undefined ? config.utsWeight : existing.utsWeight,
+        config.sasWeight !== undefined ? config.sasWeight : existing.sasWeight
+      );
+      validatedPayload = {
+        ...validatedPayload,
+        ...validatedWeights
+      };
+    }
+
     const docRef = doc(db, COLLECTION_SETTINGS, "config");
     await setDoc(docRef, {
-      ...config,
+      ...validatedPayload,
       updatedAt: new Date().toISOString(),
       updatedBy
     }, { merge: true });
@@ -404,6 +559,58 @@ export const eRaporService = {
         console.warn("Could not sync headmaster info to school_settings/identity:", err);
       }
     }
+  },
+
+  async recalculateUmumAssessmentsForSettings(
+    settings: ERaporSettingsConfig,
+    updatedByName: string,
+    updatedByUid: string
+  ): Promise<{ totalChecked: number; updatedCount: number }> {
+    validateRaporWeights(settings.tpWeight, settings.utsWeight, settings.sasWeight);
+
+    const snap = await getDocs(collection(db, COLLECTION_ASSESSMENTS));
+    const updates: { ref: ReturnType<typeof doc>; data: Partial<ERaporAssessment> }[] = [];
+    const nowStr = new Date().toISOString();
+
+    snap.forEach((docSnap) => {
+      const data = { id: docSnap.id, ...docSnap.data() } as ERaporAssessment;
+      if (!hasRawUmumScoreComponents(data)) return;
+
+      const recalc = applyUmumSettingsToAssessment(data, settings);
+      const changed =
+        recalc.finalScore !== (data.finalScore ?? null) ||
+        recalc.tpAverage !== (data.tpAverage ?? null) ||
+        recalc.status !== data.status;
+
+      if (changed) {
+        updates.push({
+          ref: docSnap.ref,
+          data: {
+            tpAverage: recalc.tpAverage,
+            finalScore: recalc.finalScore,
+            status: recalc.status,
+            updatedAt: nowStr,
+            updatedBy: updatedByName,
+            updatedByUid
+          }
+        });
+      }
+    });
+
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      const chunk = updates.slice(i, i + CHUNK_SIZE);
+      chunk.forEach((item) => {
+        batch.set(item.ref, item.data, { merge: true });
+      });
+      await batch.commit();
+    }
+
+    return {
+      totalChecked: snap.size,
+      updatedCount: updates.length
+    };
   },
 
   // ----------------------------------------------------
@@ -544,9 +751,53 @@ export const eRaporService = {
     academicYearId: string,
     semesterId: string,
     classId: string,
-    subjectId: string
+    subjectId: string,
+    studentIds?: string[]
   ): Promise<ERaporAssessment[]> {
+    if (!academicYearId || !semesterId || !classId || !subjectId) {
+      throw new Error("Parameter Tahun Ajaran, Semester, Kelas, dan Mata Pelajaran wajib diisi.");
+    }
+
     try {
+      const uniqueStudentIds = Array.from(
+        new Set((studentIds || []).filter((id): id is string => Boolean(id && id.trim() !== "")))
+      );
+
+      if (uniqueStudentIds.length > 0) {
+        const snaps = await Promise.all(
+          uniqueStudentIds.map(async (studentId) => {
+            const rawDocId = `${academicYearId}_${semesterId}_${classId}_${subjectId}_${studentId}`;
+            const sanitizedDocId = buildAssessmentDocId(
+              academicYearId,
+              semesterId,
+              classId,
+              subjectId,
+              studentId
+            );
+            const primaryRef = doc(db, COLLECTION_ASSESSMENTS, rawDocId);
+            const primarySnap = await getDoc(primaryRef);
+            if (primarySnap.exists()) {
+              return primarySnap;
+            }
+            if (sanitizedDocId !== rawDocId) {
+              const sanitizedSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, sanitizedDocId));
+              if (sanitizedSnap.exists()) {
+                return sanitizedSnap;
+              }
+            }
+            return null;
+          })
+        );
+
+        const results: ERaporAssessment[] = [];
+        snaps.forEach((snap) => {
+          if (snap && snap.exists()) {
+            results.push({ id: snap.id, ...snap.data() } as ERaporAssessment);
+          }
+        });
+        return results;
+      }
+
       const colRef = collection(db, COLLECTION_ASSESSMENTS);
       const q = query(
         colRef,
@@ -561,9 +812,16 @@ export const eRaporService = {
         results.push({ id: d.id, ...d.data() } as ERaporAssessment);
       });
       return results;
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error fetching assessments for class & subject:", error);
-      return [];
+      if (isPermissionDeniedError(error)) {
+        throw new Error(
+          "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai mata pelajaran. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini."
+        );
+      }
+      throw error instanceof Error
+        ? error
+        : new Error("Gagal memuat daftar nilai mata pelajaran dari database.");
     }
   },
 
@@ -599,34 +857,48 @@ export const eRaporService = {
     sasScore: number | null,
     settings: ERaporSettingsConfig
   ): { tpAverage: number | null; finalScore: number | null; status: "BELUM_LENGKAP" | "LENGKAP" } {
-    const validTpScores = tpScores.map(t => t.score).filter((s): s is number => s !== null && s !== undefined && !isNaN(s));
-    const isAllTpFilled = tpScores.length > 0 && validTpScores.length === tpScores.length;
+    const numericTpScores = (tpScores || [])
+      .map((t) => normalizeRaporScore(t?.score))
+      .filter((s): s is number => s !== null);
 
     let tpAverage: number | null = null;
-    if (validTpScores.length > 0) {
-      const sum = validTpScores.reduce((acc, curr) => acc + curr, 0);
-      tpAverage = Math.round(sum / validTpScores.length);
+    if (numericTpScores.length > 0) {
+      const sum = numericTpScores.reduce((acc, curr) => acc + curr, 0);
+      tpAverage = Math.round(sum / numericTpScores.length);
     }
 
-    const isUtsFilled = utsScore !== null && utsScore !== undefined && !isNaN(utsScore);
-    const isSasFilled = sasScore !== null && sasScore !== undefined && !isNaN(sasScore);
+    const normUts = normalizeRaporScore(utsScore);
+    const normSas = normalizeRaporScore(sasScore);
+    const isUtsFilled = normUts !== null;
+    const isSasFilled = normSas !== null;
+    const isUtsComplete = normUts !== null && normUts > 0;
+    const isSasComplete = normSas !== null && normSas > 0;
 
     let finalScore: number | null = null;
     if (tpAverage !== null || isUtsFilled || isSasFilled) {
-      const weightTP = settings.tpWeight || 60;
-      const weightUTS = settings.utsWeight || 20;
-      const weightSAS = settings.sasWeight || 20;
+      const rawTP = Number(settings?.tpWeight);
+      const rawUTS = Number(settings?.utsWeight);
+      const rawSAS = Number(settings?.sasWeight);
+      const weightTP = Number.isFinite(rawTP) ? rawTP : 60;
+      const weightUTS = Number.isFinite(rawUTS) ? rawUTS : 20;
+      const weightSAS = Number.isFinite(rawSAS) ? rawSAS : 20;
       const totalWeight = weightTP + weightUTS + weightSAS;
 
-      const valTP = tpAverage ?? 0;
-      const valUTS = isUtsFilled ? (utsScore as number) : 0;
-      const valSAS = isSasFilled ? (sasScore as number) : 0;
+      if (totalWeight > 0) {
+        const valTP = tpAverage ?? 0;
+        const valUTS = isUtsFilled ? (normUts as number) : 0;
+        const valSAS = isSasFilled ? (normSas as number) : 0;
 
-      const rawFinal = (valTP * weightTP + valUTS * weightUTS + valSAS * weightSAS) / (totalWeight || 100);
-      finalScore = Math.min(100, Math.max(0, Math.round(rawFinal)));
+        const factorTP = weightTP / totalWeight;
+        const factorUTS = weightUTS / totalWeight;
+        const factorSAS = weightSAS / totalWeight;
+
+        const rawFinal = valTP * factorTP + valUTS * factorUTS + valSAS * factorSAS;
+        finalScore = Math.min(100, Math.max(0, Math.round(rawFinal)));
+      }
     }
 
-    const status = (isAllTpFilled && isUtsFilled && isSasFilled) ? "LENGKAP" : "BELUM_LENGKAP";
+    const status = (isUtsComplete && isSasComplete) ? "LENGKAP" : "BELUM_LENGKAP";
 
     return { tpAverage, finalScore, status };
   },
@@ -635,7 +907,8 @@ export const eRaporService = {
     assessments: Partial<ERaporAssessment>[],
     currentUserId: string,
     currentUserName: string,
-    settings: ERaporSettingsConfig
+    settings: ERaporSettingsConfig,
+    actorMeta?: { actorUid?: string; actorRole?: string }
   ): Promise<void> {
     if (!assessments || assessments.length === 0) return;
 
@@ -650,13 +923,22 @@ export const eRaporService = {
 
     const batch = writeBatch(db);
     const nowStr = new Date().toISOString();
+    const actorUid = actorMeta?.actorUid || currentUserId;
 
     for (const item of assessments) {
       if (!item.academicYearId || !item.semesterId || !item.classId || !item.subjectId || !item.studentId) {
         continue;
       }
 
-      const docId = `${item.academicYearId}_${item.semesterId}_${item.classId}_${item.subjectId}_${item.studentId}`;
+      const docId =
+        item.id ||
+        buildAssessmentDocId(
+          item.academicYearId,
+          item.semesterId,
+          item.classId,
+          item.subjectId,
+          item.studentId
+        );
       const docRef = doc(db, COLLECTION_ASSESSMENTS, docId);
 
       const tpScores: ERaporAssessmentTpItem[] = (item.tpScores || []).map((t) => ({
@@ -695,13 +977,38 @@ export const eRaporService = {
         status,
         description: item.description && item.description.trim() !== "" ? item.description : autoDesc,
         updatedAt: nowStr,
-        updatedBy: currentUserName
+        updatedBy: currentUserName,
+        updatedByUid: actorUid
       };
+
+      if (actorMeta?.actorRole) {
+        payload.updatedByRole = actorMeta.actorRole;
+      }
+
+      if (!item.id) {
+        payload.createdAt = item.createdAt || nowStr;
+        payload.createdBy = item.createdBy || currentUserName;
+        payload.createdByUid = item.createdByUid || actorUid;
+      } else {
+        if (item.createdAt) payload.createdAt = item.createdAt;
+        if (item.createdBy) payload.createdBy = item.createdBy;
+        if (item.createdByUid) payload.createdByUid = item.createdByUid;
+      }
 
       batch.set(docRef, payload, { merge: true });
     }
 
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (error: any) {
+      console.error("Error saving Umum assessments:", error);
+      if (isPermissionDeniedError(error)) {
+        throw new Error(
+          "Akses ditolak (Missing or insufficient permissions) saat menyimpan nilai mata pelajaran. Pastikan akun Anda ditugaskan sebagai guru pengampu aktif pada kelas dan periode ini serta rapor belum dikunci."
+        );
+      }
+      throw error instanceof Error ? error : new Error("Gagal menyimpan nilai mata pelajaran.");
+    }
   },
 
   // ----------------------------------------------------
@@ -772,6 +1079,7 @@ export const eRaporService = {
       schemeData.classId,
       schemeData.subjectId
     );
+    const legacyDocId = `${schemeData.academicYearId}_${schemeData.semesterId}_${schemeData.classId}_${schemeData.subjectId}`.replace(/[\/\s]+/g, "_");
     const docRef = doc(db, COLLECTION_PONDOK_SCHEMES, docId);
 
     let existingData: Record<string, any> | null = null;
@@ -779,6 +1087,11 @@ export const eRaporService = {
       const existingSnap = await getDoc(docRef);
       if (existingSnap.exists()) {
         existingData = existingSnap.data();
+      } else if (legacyDocId !== docId && !legacyDocId.includes("/")) {
+        const legacySnap = await getDoc(doc(db, COLLECTION_PONDOK_SCHEMES, legacyDocId));
+        if (legacySnap.exists()) {
+          existingData = legacySnap.data();
+        }
       }
     } catch (error: any) {
       console.error("Error checking existing Pondok scheme before save:", error);
@@ -795,6 +1108,7 @@ export const eRaporService = {
     const nowStr = new Date().toISOString();
     const createdAt = existingData?.createdAt || nowStr;
     const createdBy = existingData?.createdBy || currentUserName;
+    const createdByUid = existingData?.createdByUid || _currentUserId;
 
     const payload: ERaporPondokScheme = {
       id: docId,
@@ -816,7 +1130,9 @@ export const eRaporService = {
       createdAt,
       updatedAt: nowStr,
       createdBy,
+      createdByUid,
       updatedBy: currentUserName,
+      updatedByUid: _currentUserId,
     };
 
     try {
@@ -839,9 +1155,52 @@ export const eRaporService = {
     academicYearId: string,
     semesterId: string,
     classId: string,
-    subjectId: string
+    subjectId: string,
+    studentIds?: string[]
   ): Promise<ERaporPondokAssessment[]> {
+    if (!academicYearId || !semesterId || !classId || !subjectId) {
+      throw new Error("Parameter Tahun Ajaran, Semester, Kelas, dan Mata Pelajaran wajib diisi.");
+    }
+
     try {
+      const uniqueStudentIds = Array.from(
+        new Set((studentIds || []).filter((id): id is string => Boolean(id && id.trim() !== "")))
+      );
+
+      if (uniqueStudentIds.length > 0) {
+        const snaps = await Promise.all(
+          uniqueStudentIds.map(async (studentId) => {
+            const docId = buildPondokAssessmentDocId(
+              academicYearId,
+              semesterId,
+              classId,
+              subjectId,
+              studentId
+            );
+            const rawDocId = `${academicYearId}_${semesterId}_${classId}_${subjectId}_${studentId}`;
+            const primarySnap = await getDoc(doc(db, COLLECTION_PONDOK_ASSESSMENTS, docId));
+            if (primarySnap.exists()) {
+              return primarySnap;
+            }
+            if (rawDocId !== docId && !rawDocId.includes("/")) {
+              const rawSnap = await getDoc(doc(db, COLLECTION_PONDOK_ASSESSMENTS, rawDocId));
+              if (rawSnap.exists()) {
+                return rawSnap;
+              }
+            }
+            return null;
+          })
+        );
+
+        const results: ERaporPondokAssessment[] = [];
+        snaps.forEach((snap) => {
+          if (snap && snap.exists()) {
+            results.push({ id: snap.id, ...snap.data() } as ERaporPondokAssessment);
+          }
+        });
+        return results;
+      }
+
       const colRef = collection(db, COLLECTION_PONDOK_ASSESSMENTS);
       const q = query(
         colRef,
@@ -860,17 +1219,20 @@ export const eRaporService = {
       console.error("Error fetching Pondok assessments:", error);
       if (isPermissionDeniedError(error)) {
         throw new Error(
-          "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai Pondok."
+          "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai Pondok. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini."
         );
       }
-      return [];
+      throw error instanceof Error
+        ? error
+        : new Error("Gagal memuat daftar nilai Pondok dari database.");
     }
   },
 
   async saveBatchPondokAssessments(
     assessments: Partial<ERaporPondokAssessment>[],
     currentUserId: string,
-    currentUserName: string
+    currentUserName: string,
+    actorMeta?: { actorUid?: string; actorRole?: string }
   ): Promise<void> {
     if (!assessments || assessments.length === 0) return;
 
@@ -885,29 +1247,69 @@ export const eRaporService = {
 
     const batch = writeBatch(db);
     const nowStr = new Date().toISOString();
+    const actorUid = actorMeta?.actorUid || currentUserId;
 
     for (const item of assessments) {
       if (!item.academicYearId || !item.semesterId || !item.classId || !item.subjectId || !item.studentId) {
         continue;
       }
 
-      const docId = buildPondokAssessmentDocId(
-        item.academicYearId,
-        item.semesterId,
-        item.classId,
-        item.subjectId,
-        item.studentId
-      );
+      const docId =
+        item.id ||
+        buildPondokAssessmentDocId(
+          item.academicYearId,
+          item.semesterId,
+          item.classId,
+          item.subjectId,
+          item.studentId
+        );
       const docRef = doc(db, COLLECTION_PONDOK_ASSESSMENTS, docId);
 
-      const rawScore = item.finalScore ?? item.score;
-      const scoreNum = (rawScore !== null && rawScore !== undefined && !isNaN(rawScore))
-        ? Math.min(100, Math.max(0, Number(rawScore)))
-        : null;
+      const normalizedDailyScores = Array.isArray(item.dailyScores)
+        ? item.dailyScores.map((v) => {
+            const num = normalizeRaporScore(v);
+            return num !== null ? Math.min(100, Math.max(0, num)) : null;
+          })
+        : undefined;
+      const normalizedUts =
+        item.utsScore !== undefined
+          ? (() => {
+              const num = normalizeRaporScore(item.utsScore);
+              return num !== null ? Math.min(100, Math.max(0, num)) : null;
+            })()
+          : undefined;
+      const normalizedSem =
+        item.semesterScore !== undefined
+          ? (() => {
+              const num = normalizeRaporScore(item.semesterScore);
+              return num !== null ? Math.min(100, Math.max(0, num)) : null;
+            })()
+          : undefined;
 
-      const isComplete = item.status === "LENGKAP" || (
-        scoreNum !== null && Boolean(item.ketercapaian && item.ketercapaian.trim().length > 0)
-      );
+      const hasKetercapaian = Boolean(item.ketercapaian && item.ketercapaian.trim().length > 0);
+      let resolvedDailyAverage = item.dailyAverage;
+      let scoreNum: number | null = null;
+      let resolvedStatus: "LENGKAP" | "BELUM_LENGKAP" = "BELUM_LENGKAP";
+
+      const effectiveScheme = item.schemeSnapshot;
+      if (
+        effectiveScheme &&
+        (effectiveScheme.hasDaily || effectiveScheme.hasUts || effectiveScheme.hasSemester)
+      ) {
+        const calc = calculatePondokAssessmentResult({
+          scheme: effectiveScheme,
+          dailyScores: normalizedDailyScores || [],
+          utsScore: normalizedUts ?? null,
+          semesterScore: normalizedSem ?? null
+        });
+        resolvedDailyAverage = calc.dailyAverage;
+        scoreNum = calc.finalScore;
+        resolvedStatus = calc.isComplete && hasKetercapaian ? "LENGKAP" : "BELUM_LENGKAP";
+      } else {
+        const rawScore = normalizeRaporScore(item.finalScore ?? item.score);
+        scoreNum = rawScore !== null ? Math.min(100, Math.max(0, rawScore)) : null;
+        resolvedStatus = scoreNum !== null && scoreNum > 0 && hasKetercapaian ? "LENGKAP" : "BELUM_LENGKAP";
+      }
 
       const payload: ERaporPondokAssessment = {
         academicYearId: item.academicYearId,
@@ -923,21 +1325,46 @@ export const eRaporService = {
         finalScore: scoreNum,
         ketercapaian: item.ketercapaian || "",
         notes: item.notes || "",
-        status: isComplete ? "LENGKAP" : "BELUM_LENGKAP",
+        status: resolvedStatus,
         updatedAt: nowStr,
-        updatedBy: currentUserName
+        updatedBy: currentUserName,
+        updatedByUid: actorUid
       };
 
-      if (item.dailyScores !== undefined) payload.dailyScores = item.dailyScores;
-      if (item.dailyAverage !== undefined) payload.dailyAverage = item.dailyAverage;
-      if (item.utsScore !== undefined) payload.utsScore = item.utsScore;
-      if (item.semesterScore !== undefined) payload.semesterScore = item.semesterScore;
+      if (actorMeta?.actorRole) {
+        payload.updatedByRole = actorMeta.actorRole;
+      }
+
+      if (!item.id) {
+        payload.createdAt = item.createdAt || nowStr;
+        payload.createdBy = item.createdBy || currentUserName;
+        payload.createdByUid = item.createdByUid || actorUid;
+      } else {
+        if (item.createdAt) payload.createdAt = item.createdAt;
+        if (item.createdBy) payload.createdBy = item.createdBy;
+        if (item.createdByUid) payload.createdByUid = item.createdByUid;
+      }
+
+      if (normalizedDailyScores !== undefined) payload.dailyScores = normalizedDailyScores;
+      if (resolvedDailyAverage !== undefined) payload.dailyAverage = resolvedDailyAverage;
+      if (normalizedUts !== undefined) payload.utsScore = normalizedUts;
+      if (normalizedSem !== undefined) payload.semesterScore = normalizedSem;
       if (item.schemeSnapshot !== undefined) payload.schemeSnapshot = item.schemeSnapshot;
 
       batch.set(docRef, payload, { merge: true });
     }
 
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (error: any) {
+      console.error("Error saving Pondok assessments:", error);
+      if (isPermissionDeniedError(error)) {
+        throw new Error(
+          "Akses ditolak (Missing or insufficient permissions) saat menyimpan nilai Pondok. Pastikan akun Anda ditugaskan sebagai guru pengampu aktif pada kelas dan periode ini serta rapor belum dikunci."
+        );
+      }
+      throw error instanceof Error ? error : new Error("Gagal menyimpan nilai Pondok.");
+    }
   },
 
   // ----------------------------------------------------
@@ -1114,7 +1541,7 @@ export const eRaporService = {
 
     for (const [subjId, meta] of Array.from(subjectMap.entries())) {
       if (meta.type === "PONDOK") {
-        const pAss = await this.getPondokAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId);
+        const pAss = await this.getPondokAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds);
         const pMap = new Map<string, ERaporPondokAssessment>();
         pAss.forEach((a) => pMap.set(a.studentId, a));
 
@@ -1128,7 +1555,7 @@ export const eRaporService = {
           uncompletedBreakdown.push(`[Pondok] ${meta.name}: ${missing} santri belum memiliki nilai/ketercapaian lengkap.`);
         }
       } else {
-        const assessments = await this.getAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId);
+        const assessments = await this.getAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds);
         const assessmentMap = new Map<string, ERaporAssessment>();
         assessments.forEach((a) => assessmentMap.set(a.studentId, a));
 
@@ -1362,9 +1789,11 @@ export const eRaporService = {
     const generalCompleteness: ERaporSubjectCompleteness[] = [];
     const pondokCompleteness: ERaporSubjectCompleteness[] = [];
 
+    const studentIds = students.map((s) => s.id!).filter(Boolean);
+
     for (const [subjId, meta] of Array.from(subjectsMap.entries())) {
       if (meta.type === "PONDOK") {
-        const pAss = await this.getPondokAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId);
+        const pAss = await this.getPondokAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds);
         const pMap = new Map<string, ERaporPondokAssessment>();
         pAss.forEach((a) => pMap.set(a.studentId, a));
 
@@ -1390,7 +1819,7 @@ export const eRaporService = {
           statusText: isComplete ? "LENGKAP" : "BELUM_LENGKAP"
         });
       } else {
-        const assessments = await this.getAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId);
+        const assessments = await this.getAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds);
         const assMap = new Map<string, ERaporAssessment>();
         assessments.forEach((a) => assMap.set(a.studentId, a));
 
@@ -1661,16 +2090,23 @@ export const eRaporService = {
       }
     });
 
+    const currentSettings = await this.getSettings();
     const generalSubjects: any[] = [];
     const pondokSubjects: any[] = [];
 
     for (const [subjId, meta] of Array.from(subjectsMap.entries())) {
-      const docId = `${academicYearId}_${semesterId}_${classId}_${subjId}_${studentId}`;
+      const rawDocId = `${academicYearId}_${semesterId}_${classId}_${subjId}_${studentId}`;
 
       if (meta.type === "PONDOK") {
-        const pSnap = await getDoc(doc(db, COLLECTION_PONDOK_ASSESSMENTS, docId));
+        const safeDocId = buildPondokAssessmentDocId(academicYearId, semesterId, classId, subjId, studentId);
+        let pSnap = await getDoc(doc(db, COLLECTION_PONDOK_ASSESSMENTS, safeDocId));
+        if (!pSnap.exists() && rawDocId !== safeDocId && !rawDocId.includes("/")) {
+          pSnap = await getDoc(doc(db, COLLECTION_PONDOK_ASSESSMENTS, rawDocId));
+        }
         if (pSnap.exists()) {
-          const data = pSnap.data() as ERaporPondokAssessment;
+          const rawData = { id: pSnap.id, ...pSnap.data() } as ERaporPondokAssessment;
+          const activeScheme = await this.getPondokScheme(academicYearId, semesterId, classId, subjId).catch(() => null);
+          const data = applyPondokSchemeToAssessment(rawData, activeScheme);
           const scoreVal = data.finalScore ?? data.score ?? null;
           pondokSubjects.push({
             subjectName: meta.subjectName,
@@ -1687,9 +2123,14 @@ export const eRaporService = {
           });
         }
       } else {
-        const assSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, docId));
+        const safeDocId = buildAssessmentDocId(academicYearId, semesterId, classId, subjId, studentId);
+        let assSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, rawDocId));
+        if (!assSnap.exists() && safeDocId !== rawDocId) {
+          assSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, safeDocId));
+        }
         if (assSnap.exists()) {
-          const ass = assSnap.data() as ERaporAssessment;
+          const rawAss = { id: assSnap.id, ...assSnap.data() } as ERaporAssessment;
+          const ass = applyUmumSettingsToAssessment(rawAss, currentSettings);
           generalSubjects.push({
             subjectName: meta.subjectName,
             group: meta.group,
@@ -1956,9 +2397,11 @@ export const eRaporService = {
       subjects = subjects.filter(sub => classifySubjectType(sub) === subjectTypeFilter);
     }
 
-    // Fetch e-Rapor assessments & Pondok assessments for classId
+    // Fetch latest settings + e-Rapor assessments, Pondok schemes & assessments for classId
+    const currentSettings = await this.getSettings();
     let eRaporAssDocs: ERaporAssessment[] = [];
     let pondokAssDocs: ERaporPondokAssessment[] = [];
+    const pondokSchemeMap = new Map<string, ERaporPondokScheme>();
     let historicalAssList: ERaporHistoricalAssessment[] = [];
 
     if (allowedSubjectIds && allowedSubjectIds.length > 0) {
@@ -1973,33 +2416,29 @@ export const eRaporService = {
         ).values()
       );
 
-      const eQueries: Promise<any>[] = [];
-      const pQueries: Promise<any>[] = [];
+      const subjectById = new Map(allSubjects.map((s) => [s.id, s]));
+      const studentIds = students.map((s) => s.id).filter(Boolean);
+
+      const eQueries: Promise<ERaporAssessment[]>[] = [];
+      const pQueries: Promise<ERaporPondokAssessment[]>[] = [];
+      const psQueries: Promise<ERaporPondokScheme | null>[] = [];
 
       for (const pair of periodPairs) {
         for (const subjId of allowedSubjectIds) {
-          eQueries.push(
-            getDocs(
-              query(
-                collection(db, COLLECTION_ASSESSMENTS),
-                where("academicYearId", "==", pair.ay),
-                where("semesterId", "==", pair.sem),
-                where("classId", "==", classId),
-                where("subjectId", "==", subjId)
-              )
-            ).catch(() => null)
-          );
-          pQueries.push(
-            getDocs(
-              query(
-                collection(db, COLLECTION_PONDOK_ASSESSMENTS),
-                where("academicYearId", "==", pair.ay),
-                where("semesterId", "==", pair.sem),
-                where("classId", "==", classId),
-                where("subjectId", "==", subjId)
-              )
-            ).catch(() => null)
-          );
+          const subjObj = subjectById.get(subjId);
+          const subjType = classifySubjectType(subjObj);
+          if (subjType === "PONDOK") {
+            pQueries.push(
+              this.getPondokAssessmentsForClassSubject(pair.ay, pair.sem, classId, subjId, studentIds)
+            );
+            psQueries.push(
+              this.getPondokScheme(pair.ay, pair.sem, classId, subjId).catch(() => null)
+            );
+          } else {
+            eQueries.push(
+              this.getAssessmentsForClassSubject(pair.ay, pair.sem, classId, subjId, studentIds)
+            );
+          }
         }
       }
 
@@ -2010,49 +2449,61 @@ export const eRaporService = {
             where("classId", "==", classId),
             where("subjectId", "==", subjId)
           )
-        ).catch(() => null)
+        )
       );
 
-      const [eSnaps, pSnaps, hSnaps] = await Promise.all([
+      const [eResults, pResults, psResults, hSnaps] = await Promise.all([
         Promise.all(eQueries),
         Promise.all(pQueries),
+        Promise.all(psQueries),
         Promise.all(hQueries)
       ]);
 
-      eSnaps.forEach((snap) => {
-        if (snap) {
-          snap.forEach((d: any) => eRaporAssDocs.push(d.data() as ERaporAssessment));
-        }
+      eResults.forEach((list) => {
+        eRaporAssDocs.push(...list);
       });
-      pSnaps.forEach((snap) => {
-        if (snap) {
-          snap.forEach((d: any) => pondokAssDocs.push(d.data() as ERaporPondokAssessment));
+      pResults.forEach((list) => {
+        pondokAssDocs.push(...list);
+      });
+      psResults.forEach((sc) => {
+        if (sc) {
+          pondokSchemeMap.set(`${sc.academicYearId}_${sc.semesterId}_${sc.subjectId}`, sc);
         }
       });
       hSnaps.forEach((snap) => {
-        if (snap) {
-          snap.forEach((d: any) => historicalAssList.push({ id: d.id, ...(d.data() as ERaporHistoricalAssessment) }));
-        }
+        snap.forEach((d: any) =>
+          historicalAssList.push({ id: d.id, ...(d.data() as ERaporHistoricalAssessment) })
+        );
       });
     } else {
-      const [eRaporAssSnap, pondokAssSnap, histList] = await Promise.all([
+      const [eRaporAssSnap, pondokAssSnap, pondokSchemesSnap, histList] = await Promise.all([
         getDocs(query(collection(db, COLLECTION_ASSESSMENTS), where("classId", "==", classId))),
         getDocs(query(collection(db, COLLECTION_PONDOK_ASSESSMENTS), where("classId", "==", classId))),
+        getDocs(query(collection(db, COLLECTION_PONDOK_SCHEMES), where("classId", "==", classId))).catch(() => null),
         this.getHistoricalAssessments(classId)
       ]);
-      eRaporAssSnap.forEach((d) => eRaporAssDocs.push(d.data() as ERaporAssessment));
-      pondokAssSnap.forEach((d) => pondokAssDocs.push(d.data() as ERaporPondokAssessment));
+      eRaporAssSnap.forEach((d) => eRaporAssDocs.push({ id: d.id, ...(d.data() as ERaporAssessment) }));
+      pondokAssSnap.forEach((d) => pondokAssDocs.push({ id: d.id, ...(d.data() as ERaporPondokAssessment) }));
+      if (pondokSchemesSnap) {
+        pondokSchemesSnap.forEach((d) => {
+          const sc = { id: d.id, ...(d.data() as ERaporPondokScheme) };
+          pondokSchemeMap.set(`${sc.academicYearId}_${sc.semesterId}_${sc.subjectId}`, sc);
+        });
+      }
       historicalAssList = histList;
     }
 
     const eRaporMap = new Map<string, number>();
-    eRaporAssDocs.forEach((data) => {
+    eRaporAssDocs.forEach((rawDoc) => {
+      const data = applyUmumSettingsToAssessment(rawDoc, currentSettings);
       if (data.finalScore !== null && data.finalScore !== undefined) {
         eRaporMap.set(`${data.academicYearId}_${data.semesterId}_${data.subjectId}_${data.studentId}`, data.finalScore);
       }
     });
 
-    pondokAssDocs.forEach((data) => {
+    pondokAssDocs.forEach((rawDoc) => {
+      const activeScheme = pondokSchemeMap.get(`${rawDoc.academicYearId}_${rawDoc.semesterId}_${rawDoc.subjectId}`);
+      const data = applyPondokSchemeToAssessment(rawDoc, activeScheme);
       const score = data.finalScore ?? data.score ?? null;
       if (score !== null && score !== undefined) {
         eRaporMap.set(`${data.academicYearId}_${data.semesterId}_${data.subjectId}_${data.studentId}`, score);

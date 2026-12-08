@@ -39,11 +39,18 @@ import {
   ERaporAssessment,
   ERaporPondokAssessment,
   ERaporPondokScheme,
+  ERaporSettingsConfig,
   ERaporTp
 } from "../types/eRapor.types";
 import { isStudentActive } from "../utils/studentHelper";
 import { isSubjectReportVisible } from "../utils/subjectHelper";
-import { classifySubjectType } from "./eRapor.service";
+import {
+  applyPondokSchemeToAssessment,
+  applyUmumSettingsToAssessment,
+  classifySubjectType,
+  DEFAULT_RAPOR_SETTINGS,
+  eRaporService
+} from "./eRapor.service";
 import { teacherAssignmentService } from "./teacherAssignment.service";
 import { formatTeacherFullNameWithTitles } from "../utils/teacherFilterHelper";
 import { normalizeGradeLevel } from "../utils/gradeLevelHelper";
@@ -249,7 +256,8 @@ export interface EvaluatedCellResult {
  */
 export function evaluateUmumStudentCompleteness(
   assessment: Partial<ERaporAssessment> | null | undefined,
-  configuredTps: Partial<ERaporTp>[] = []
+  configuredTps: Partial<ERaporTp>[] = [],
+  settings?: ERaporSettingsConfig | null
 ): EvaluatedCellResult {
   const components: MonitoringComponentItem[] = [];
   const missingComponents: string[] = [];
@@ -342,16 +350,21 @@ export function evaluateUmumStudentCompleteness(
     status = "BELUM_LENGKAP";
   }
 
+  const recalcUmum =
+    assessment && settings
+      ? applyUmumSettingsToAssessment(assessment as ERaporAssessment, settings)
+      : null;
+
   return {
     status,
     filledComponents,
     totalRequiredComponents,
     missingComponents,
     components,
-    finalScore: normalizeNumericScore(assessment?.finalScore),
+    finalScore: normalizeNumericScore(recalcUmum ? recalcUmum.finalScore : assessment?.finalScore),
     utsScore: utsVal,
     sasScore: sasVal,
-    tpAverage: normalizeNumericScore(assessment?.tpAverage),
+    tpAverage: normalizeNumericScore(recalcUmum ? recalcUmum.tpAverage : assessment?.tpAverage),
     dailyAverage: null,
     ketercapaian: assessment?.description || "",
     updatedAt: assessment?.updatedAt,
@@ -503,7 +516,19 @@ export function evaluatePondokStudentCompleteness(
     status = "BELUM_LENGKAP";
   }
 
-  const resolvedFinalScore = normalizeNumericScore(assessment?.finalScore ?? assessment?.score);
+  const recalcPondok =
+    assessment && effectiveScheme
+      ? applyPondokSchemeToAssessment(
+          assessment as ERaporPondokAssessment,
+          effectiveScheme as ERaporPondokScheme
+        )
+      : null;
+
+  const resolvedFinalScore = normalizeNumericScore(
+    recalcPondok
+      ? recalcPondok.finalScore ?? recalcPondok.score
+      : assessment?.finalScore ?? assessment?.score
+  );
 
   return {
     status,
@@ -515,7 +540,9 @@ export function evaluatePondokStudentCompleteness(
     utsScore: normalizeNumericScore(assessment?.utsScore),
     sasScore: normalizeNumericScore(assessment?.semesterScore),
     tpAverage: null,
-    dailyAverage: normalizeNumericScore(assessment?.dailyAverage),
+    dailyAverage: normalizeNumericScore(
+      recalcPondok ? recalcPondok.dailyAverage : assessment?.dailyAverage
+    ),
     ketercapaian: assessment?.ketercapaian || "",
     updatedAt: assessment?.updatedAt,
     updatedBy: assessment?.updatedBy
@@ -588,6 +615,7 @@ export function aggregateClassMonitoringData(params: {
   umumAssessmentsByKey?: Map<string, ERaporAssessment>;
   pondokAssessmentsByKey?: Map<string, ERaporPondokAssessment>;
   pondokSchemesBySubject?: Map<string, ERaporPondokScheme>;
+  raporSettings?: ERaporSettingsConfig | null;
 }): ClassMonitoringResult {
   const {
     classId,
@@ -605,7 +633,8 @@ export function aggregateClassMonitoringData(params: {
     tpsBySubject = new Map(),
     umumAssessmentsByKey = new Map(),
     pondokAssessmentsByKey = new Map(),
-    pondokSchemesBySubject = new Map()
+    pondokSchemesBySubject = new Map(),
+    raporSettings = null
   } = params;
 
   const sortedStudents = getActiveStudentsSorted(students);
@@ -653,7 +682,7 @@ export function aggregateClassMonitoringData(params: {
           evaluated = evaluatePondokStudentCompleteness(pAss, pondokScheme);
         } else {
           const uAss = umumAssessmentsByKey.get(key);
-          evaluated = evaluateUmumStudentCompleteness(uAss, configuredTps);
+          evaluated = evaluateUmumStudentCompleteness(uAss, configuredTps, raporSettings);
         }
       }
 
@@ -913,7 +942,8 @@ export const gradeCompletenessMonitoringService = {
       pondokAssSnap,
       pondokSchemesSnap,
       tpsSnap,
-      midtermPrintSnap
+      midtermPrintSnap,
+      raporSettings
     ] = await Promise.all([
       params.academicYearName
         ? Promise.resolve(null)
@@ -976,6 +1006,9 @@ export const gradeCompletenessMonitoringService = {
         : Promise.resolve(null),
       reportKind === "RAPOR_BAYANGAN"
         ? getDoc(doc(db, "school_settings", "midterm_print")).catch(() => null)
+        : Promise.resolve(null),
+      reportKind === "RAPOR_SEMESTER"
+        ? eRaporService.getSettings().catch(() => DEFAULT_RAPOR_SETTINGS)
         : Promise.resolve(null)
     ]);
 
@@ -1206,7 +1239,8 @@ export const gradeCompletenessMonitoringService = {
       tpsBySubject,
       umumAssessmentsByKey,
       pondokAssessmentsByKey,
-      pondokSchemesBySubject
+      pondokSchemesBySubject,
+      raporSettings
     });
   }
 };

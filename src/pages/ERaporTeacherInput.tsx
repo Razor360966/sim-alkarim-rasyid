@@ -6,13 +6,19 @@ import { semesterService } from "../services/semester.service";
 import { classService } from "../services/classService";
 import { subjectService } from "../services/subjectService";
 import { scheduleService } from "../services/schedule.service";
-import { teacherAssignmentService } from "../services/teacherAssignment.service";
+import { teacherAssignmentService, getTodayDateString } from "../services/teacherAssignment.service";
 import { studentService } from "../services/studentService";
-import { eRaporService, calculatePondokAssessmentResult } from "../services/eRapor.service";
+import {
+  eRaporService,
+  calculatePondokAssessmentResult,
+  applyUmumSettingsToAssessment,
+  applyPondokSchemeToAssessment
+} from "../services/eRapor.service";
 import { extracurricularService } from "../services/extracurricular.service";
-import { AcademicYear, Semester, Class, Subject, Student } from "../types";
+import { AcademicYear, Semester, Class, Subject, Student, ActiveTeacherAssignmentPointer } from "../types";
 import { isStudentActive } from "../utils/studentHelper";
 import { isPrivilegedRaporRole } from "../utils/raporAccess";
+import { buildAssignmentDocId } from "../utils/docIdHelper";
 import {
   ERaporTp,
   ERaporAssessment,
@@ -81,6 +87,8 @@ export default function ERaporTeacherInput() {
   const [selectedClassId, setSelectedClassId] = useState<string>("");
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>("");
   const [selectedEkskulId, setSelectedEkskulId] = useState<string>("");
+  const [subjectsLoadedKey, setSubjectsLoadedKey] = useState<string>("");
+  const [subjectAssignedTeacherMap, setSubjectAssignedTeacherMap] = useState<Record<string, string>>({});
 
   // Loaded Data
   const [students, setStudents] = useState<Student[]>([]);
@@ -136,11 +144,28 @@ export default function ERaporTeacherInput() {
     return subjects.some((s) => s.id === selectedSubjectId);
   }, [isTeacherRole, inputMode, selectedSubjectId, subjects]);
 
-  const isInputDisabled = isClassLocked || !settings.isOpen || !isTeacherAuthorizedForSubject;
-
-  // Pondok Scheme Configuration States
+  // Pondok Scheme Configuration States & Grid Load Error State
   const [pondokScheme, setPondokScheme] = useState<ERaporPondokScheme | null>(null);
   const [schemeLoadError, setSchemeLoadError] = useState<string | null>(null);
+  const [gridLoadError, setGridLoadError] = useState<string | null>(null);
+
+  const isInputDisabled =
+    isClassLocked ||
+    !settings.isOpen ||
+    !isTeacherAuthorizedForSubject ||
+    Boolean(schemeLoadError) ||
+    Boolean(gridLoadError);
+
+  const resolveSubjectOwnerTeacherId = (existingTeacherId?: string): string => {
+    const assignedTid = subjectAssignedTeacherMap[selectedSubjectId];
+    if (assignedTid && assignedTid.trim() !== "") {
+      return assignedTid;
+    }
+    if (!isTeacherRole && existingTeacherId && existingTeacherId.trim() !== "") {
+      return existingTeacherId;
+    }
+    return canonicalTeacherId || user?.uid || "";
+  };
   const [showSchemeEditor, setShowSchemeEditor] = useState<boolean>(false);
   const [isSavingScheme, setIsSavingScheme] = useState<boolean>(false);
   const [schemeForm, setSchemeForm] = useState<{
@@ -223,46 +248,84 @@ export default function ERaporTeacherInput() {
       try {
         const allClasses = await classService.getClasses();
         if (isTeacherRole && user?.uid) {
-          const [allScheds, periodAssignments] = await Promise.all([
+          const [allScheds, periodAssignments, periodPointers] = await Promise.all([
             scheduleService.getSchedules(selectedAcademicYearId, selectedSemesterId),
-            teacherAssignmentService.getTeacherAssignmentsByPeriod(selectedAcademicYearId, selectedSemesterId)
+            teacherAssignmentService.getTeacherAssignmentsByPeriod(selectedAcademicYearId, selectedSemesterId),
+            teacherAssignmentService.getActiveTeacherAssignmentPointersByPeriod(selectedAcademicYearId, selectedSemesterId)
           ]);
+
+          const pointerMap = new Map<string, ActiveTeacherAssignmentPointer>();
+          periodPointers.forEach((p) => {
+            if (p.id) pointerMap.set(p.id, p);
+          });
+          const todayStr = getTodayDateString();
+          const isPointerWindowActive = (from?: string | null, until?: string | null) =>
+            (!from || todayStr >= from) && (!until || todayStr <= until);
+
+          const resolveEffectiveTeacher = (subjectId: string, classId: string): { teacherId: string; isExplicit: boolean } => {
+            const ptrId = buildAssignmentDocId(selectedAcademicYearId, selectedSemesterId, subjectId, classId);
+            const ptr = pointerMap.get(ptrId);
+            if (ptr) {
+              if (ptr.isActive === false) return { teacherId: "", isExplicit: true };
+              if (ptr.teacherId && isPointerWindowActive(ptr.effectiveFrom, ptr.effectiveUntil)) {
+                return { teacherId: ptr.teacherId, isExplicit: true };
+              }
+              if (ptr.pendingTeacherId && isPointerWindowActive(ptr.pendingEffectiveFrom, ptr.pendingEffectiveUntil)) {
+                return { teacherId: ptr.pendingTeacherId, isExplicit: true };
+              }
+              if (ptr.teacherId || ptr.pendingTeacherId) {
+                return { teacherId: "", isExplicit: true };
+              }
+              return { teacherId: "", isExplicit: false };
+            }
+            const res = teacherAssignmentService.resolveTeacherAssignmentSync({
+              academicYearId: selectedAcademicYearId,
+              semesterId: selectedSemesterId,
+              subjectId,
+              classId,
+              preloadedAssignments: periodAssignments
+            });
+            if (res.source === "assignment") {
+              return { teacherId: res.teacherId, isExplicit: true };
+            }
+            return { teacherId: "", isExplicit: false };
+          };
 
           const classIds = new Set<string>();
           const resolvedPairs = new Set<string>();
 
-          // Priority 1: Classes where teacher has active assignment via teacher_assignments SSOT
+          // Priority 1: Classes where teacher has active assignment via active_teacher_assignments / teacher_assignments SSOT
+          periodPointers.forEach((p) => {
+            if (p.classId && p.subjectId) {
+              const pairKey = `${p.subjectId}_${p.classId}`;
+              if (resolvedPairs.has(pairKey)) return;
+              resolvedPairs.add(pairKey);
+              const eff = resolveEffectiveTeacher(p.subjectId, p.classId);
+              if (eff.isExplicit && eff.teacherId && candidateTeacherIds.has(eff.teacherId)) {
+                classIds.add(p.classId);
+              }
+            }
+          });
+
           periodAssignments.forEach((a) => {
             if (a.classId && a.subjectId) {
               const pairKey = `${a.subjectId}_${a.classId}`;
               if (resolvedPairs.has(pairKey)) return;
               resolvedPairs.add(pairKey);
 
-              const res = teacherAssignmentService.resolveTeacherAssignmentSync({
-                academicYearId: selectedAcademicYearId,
-                semesterId: selectedSemesterId,
-                subjectId: a.subjectId,
-                classId: a.classId,
-                preloadedAssignments: periodAssignments
-              });
-              if (res.source === "assignment" && candidateTeacherIds.has(res.teacherId)) {
+              const eff = resolveEffectiveTeacher(a.subjectId, a.classId);
+              if (eff.isExplicit && eff.teacherId && candidateTeacherIds.has(eff.teacherId)) {
                 classIds.add(a.classId);
               }
             }
           });
 
-          // Priority 2: Fallback to schedule records ONLY when pair is not explicitly assigned to another teacher
+          // Priority 2: Fallback to schedule records ONLY when pair is not explicitly assigned to another teacher or deactivated
           allScheds
             .filter((s) => candidateTeacherIds.has(s.teacherId))
             .forEach((s) => {
-              const res = teacherAssignmentService.resolveTeacherAssignmentSync({
-                academicYearId: selectedAcademicYearId,
-                semesterId: selectedSemesterId,
-                subjectId: s.subjectId,
-                classId: s.classId,
-                preloadedAssignments: periodAssignments
-              });
-              if (res.source !== "assignment" || candidateTeacherIds.has(res.teacherId)) {
+              const eff = resolveEffectiveTeacher(s.subjectId, s.classId);
+              if (!eff.isExplicit || (eff.teacherId && candidateTeacherIds.has(eff.teacherId))) {
                 classIds.add(s.classId);
               }
             });
@@ -287,82 +350,164 @@ export default function ERaporTeacherInput() {
 
   // 3. Fetch Subjects based on Selected Class & Teacher
   useEffect(() => {
+    let cancelled = false;
     async function loadSubjects() {
+      setSubjectsLoadedKey("");
       if (!selectedClassId || !selectedAcademicYearId || !selectedSemesterId) {
         setSubjects([]);
         setSelectedSubjectId("");
+        setSubjectAssignedTeacherMap({});
         return;
       }
+      const targetKey = `${selectedAcademicYearId}_${selectedSemesterId}_${selectedClassId}`;
       try {
         const allSubjects = await subjectService.getSubjects();
         const reportableSubjects = allSubjects.filter((s) => isSubjectReportVisible(s));
-        const [allScheds, periodAssignments] = await Promise.all([
+        const [allScheds, periodAssignments, periodPointers] = await Promise.all([
           scheduleService.getSchedules(selectedAcademicYearId, selectedSemesterId),
-          teacherAssignmentService.getTeacherAssignmentsByPeriod(selectedAcademicYearId, selectedSemesterId)
+          teacherAssignmentService.getTeacherAssignmentsByPeriod(selectedAcademicYearId, selectedSemesterId),
+          teacherAssignmentService.getActiveTeacherAssignmentPointersByPeriod(selectedAcademicYearId, selectedSemesterId)
         ]);
         const scheds = allScheds.filter((s) => s.classId === selectedClassId);
         const validSubjIds = new Set<string>();
+        const teacherMapForClass: Record<string, string> = {};
+
+        const pointerMap = new Map<string, ActiveTeacherAssignmentPointer>();
+        periodPointers.forEach((p) => {
+          if (p.id) pointerMap.set(p.id, p);
+        });
+        const todayStr = getTodayDateString();
+        const isPointerWindowActive = (from?: string | null, until?: string | null) =>
+          (!from || todayStr >= from) && (!until || todayStr <= until);
+
+        const resolveEffectiveTeacher = (subjectId: string): { teacherId: string; isExplicit: boolean } => {
+          const ptrId = buildAssignmentDocId(selectedAcademicYearId, selectedSemesterId, subjectId, selectedClassId);
+          const ptr = pointerMap.get(ptrId);
+          if (ptr) {
+            if (ptr.isActive === false) return { teacherId: "", isExplicit: true };
+            if (ptr.teacherId && isPointerWindowActive(ptr.effectiveFrom, ptr.effectiveUntil)) {
+              return { teacherId: ptr.teacherId, isExplicit: true };
+            }
+            if (ptr.pendingTeacherId && isPointerWindowActive(ptr.pendingEffectiveFrom, ptr.pendingEffectiveUntil)) {
+              return { teacherId: ptr.pendingTeacherId, isExplicit: true };
+            }
+            if (ptr.teacherId || ptr.pendingTeacherId) {
+              return { teacherId: "", isExplicit: true };
+            }
+            return { teacherId: "", isExplicit: false };
+          }
+          const resolved = teacherAssignmentService.resolveTeacherAssignmentSync({
+            academicYearId: selectedAcademicYearId,
+            semesterId: selectedSemesterId,
+            subjectId,
+            classId: selectedClassId,
+            preloadedAssignments: periodAssignments
+          });
+          if (resolved.source === "assignment") {
+            return { teacherId: resolved.teacherId, isExplicit: true };
+          }
+          return { teacherId: "", isExplicit: false };
+        };
+
+        // Record assigned teacherId per subject for both teacher authorization and Admin scheme/grade creation
+        reportableSubjects.forEach((sub) => {
+          const eff = resolveEffectiveTeacher(sub.id!);
+          if (eff.teacherId) {
+            teacherMapForClass[sub.id!] = eff.teacherId;
+          } else if (!eff.isExplicit) {
+            const schedMatch = scheds.find((s) => s.subjectId === sub.id && s.teacherId);
+            if (schedMatch?.teacherId) {
+              teacherMapForClass[sub.id!] = schedMatch.teacherId;
+            }
+          }
+        });
 
         if (isTeacherRole && candidateTeacherIds.size > 0) {
-          // Priority 1: Check teacher_assignments SSOT
+          // Priority 1: Check active_teacher_assignments / teacher_assignments SSOT
           reportableSubjects.forEach((sub) => {
-            const resolved = teacherAssignmentService.resolveTeacherAssignmentSync({
-              academicYearId: selectedAcademicYearId,
-              semesterId: selectedSemesterId,
-              subjectId: sub.id!,
-              classId: selectedClassId,
-              preloadedAssignments: periodAssignments
-            });
-            if (resolved.source === "assignment" && candidateTeacherIds.has(resolved.teacherId)) {
+            const eff = resolveEffectiveTeacher(sub.id!);
+            if (eff.isExplicit && eff.teacherId && candidateTeacherIds.has(eff.teacherId)) {
               validSubjIds.add(sub.id!);
             }
           });
 
-          // Priority 2: Fallback to schedule records only if subject not explicitly assigned to another teacher
+          // Priority 2: Fallback to schedule records only if subject not explicitly assigned to another teacher or deactivated
           scheds
             .filter((s) => candidateTeacherIds.has(s.teacherId))
             .forEach((s) => {
-              const resolved = teacherAssignmentService.resolveTeacherAssignmentSync({
-                academicYearId: selectedAcademicYearId,
-                semesterId: selectedSemesterId,
-                subjectId: s.subjectId,
-                classId: selectedClassId,
-                preloadedAssignments: periodAssignments
-              });
-              if (resolved.source !== "assignment" || candidateTeacherIds.has(resolved.teacherId)) {
+              const eff = resolveEffectiveTeacher(s.subjectId);
+              if (!eff.isExplicit || (eff.teacherId && candidateTeacherIds.has(eff.teacherId))) {
                 validSubjIds.add(s.subjectId);
               }
             });
         } else {
           scheds.forEach((s) => validSubjIds.add(s.subjectId));
+          periodPointers.forEach((p) => {
+            if (p.classId === selectedClassId && p.subjectId && p.isActive !== false) {
+              validSubjIds.add(p.subjectId);
+            }
+          });
+          periodAssignments.forEach((a) => {
+            if (a.classId === selectedClassId && a.subjectId && a.isActive !== false) {
+              validSubjIds.add(a.subjectId);
+            }
+          });
         }
 
         const filtered = reportableSubjects.filter((s) => validSubjIds.has(s.id!));
         const finalSubjs = isTeacherRole ? filtered : (filtered.length > 0 ? filtered : reportableSubjects);
+        if (cancelled) return;
+        setSubjectAssignedTeacherMap(teacherMapForClass);
         setSubjects(finalSubjs);
-        if (finalSubjs.length > 0) setSelectedSubjectId(finalSubjs[0].id!);
-        else setSelectedSubjectId("");
+        setSelectedSubjectId((prev) =>
+          prev && finalSubjs.some((s) => s.id === prev)
+            ? prev
+            : (finalSubjs.length > 0 ? finalSubjs[0].id! : "")
+        );
+        setSubjectsLoadedKey(targetKey);
       } catch (e) {
         console.error("Error loading subjects:", e);
       }
     }
     loadSubjects();
+    return () => {
+      cancelled = true;
+    };
   }, [selectedClassId, selectedAcademicYearId, selectedSemesterId, isTeacherRole, candidateTeacherIds]);
 
   // 4. Fetch Grid Data based on Mode and Selection
   useEffect(() => {
     async function loadAssessmentGrid() {
       if (!selectedAcademicYearId || !selectedSemesterId || !selectedClassId) return;
+      const expectedKey = `${selectedAcademicYearId}_${selectedSemesterId}_${selectedClassId}`;
+      if (inputMode === "MAPEL") {
+        if (subjectsLoadedKey !== expectedKey) {
+          return;
+        }
+        if (!selectedSubjectId || !subjects.some((s) => s.id === selectedSubjectId)) {
+          setPondokScheme(null);
+          setSchemeLoadError(null);
+          setPondokAssessmentsMap(new Map());
+          setAssessmentsMap(new Map());
+          setTps([]);
+          return;
+        }
+      }
       setIsLoading(true);
       setSchemeLoadError(null);
+      setGridLoadError(null);
       try {
         const targetClass = classes.find((c) => c.id === selectedClassId);
-        const allStudents = await studentService.getStudents();
+        const [allStudents, ver, freshSettings] = await Promise.all([
+          studentService.getStudents(),
+          eRaporService.getClassVerification(selectedAcademicYearId, selectedSemesterId, selectedClassId),
+          eRaporService.getSettings()
+        ]);
         const loadedStudents = allStudents.filter((s) => s.classId === selectedClassId && isStudentActive(s));
+        const loadedStudentIds = loadedStudents.map((s) => s.id!).filter(Boolean);
         setStudents(loadedStudents);
-
-        const ver = await eRaporService.getClassVerification(selectedAcademicYearId, selectedSemesterId, selectedClassId);
         setVerification(ver);
+        setSettings(freshSettings);
 
         if (inputMode === "MAPEL") {
           if (!selectedSubjectId) return;
@@ -408,27 +553,37 @@ export default function ERaporTeacherInput() {
                 weights: { daily: 40, uts: 30, semester: 30 }
               });
               setShowSchemeEditor(
-                !(ver?.status === "LOCKED" || ver?.status === "TERVERIFIKASI") && isTeacherAuthorizedForSubject
+                !(ver?.status === "LOCKED" || ver?.status === "TERVERIFIKASI") &&
+                  freshSettings.isOpen &&
+                  isTeacherAuthorizedForSubject
               );
             }
 
             // 2. Load Pondok Assessments
-            const pondokList = await eRaporService.getPondokAssessmentsForClassSubject(
-              selectedAcademicYearId,
-              selectedSemesterId,
-              selectedClassId,
-              selectedSubjectId
-            );
+            let pondokList: ERaporPondokAssessment[] = [];
+            try {
+              pondokList = await eRaporService.getPondokAssessmentsForClassSubject(
+                selectedAcademicYearId,
+                selectedSemesterId,
+                selectedClassId,
+                selectedSubjectId,
+                loadedStudentIds
+              );
+            } catch (assessErr: any) {
+              const errMsg = assessErr?.message || "Gagal memuat data nilai Pondok.";
+              setSchemeLoadError(errMsg);
+              setGridLoadError(errMsg);
+              setPondokAssessmentsMap(new Map());
+              toast(errMsg, "error");
+              return;
+            }
 
+            const defaultOwnerTeacherId = resolveSubjectOwnerTeacherId(loadedScheme?.teacherId);
             const map = new Map<string, ERaporPondokAssessment>();
             loadedStudents.forEach((st) => {
               const existing = pondokList.find((p) => p.studentId === st.id);
               if (existing) {
-                map.set(st.id!, {
-                  ...existing,
-                  finalScore: existing.finalScore ?? existing.score ?? null,
-                  score: existing.score ?? existing.finalScore ?? null
-                });
+                map.set(st.id!, applyPondokSchemeToAssessment(existing, loadedScheme));
               } else {
                 map.set(st.id!, {
                   academicYearId: selectedAcademicYearId,
@@ -438,7 +593,7 @@ export default function ERaporTeacherInput() {
                   studentId: st.id!,
                   studentName: st.name || "Santri",
                   studentNis: st.nis || "",
-                  teacherId: canonicalTeacherId,
+                  teacherId: defaultOwnerTeacherId,
                   dailyScores: loadedScheme?.hasDaily ? Array(loadedScheme.dailyCount).fill(null) : [],
                   dailyAverage: null,
                   utsScore: null,
@@ -476,20 +631,27 @@ export default function ERaporTeacherInput() {
                   selectedAcademicYearId,
                   selectedSemesterId,
                   selectedClassId,
-                  selectedSubjectId
+                  selectedSubjectId,
+                  loadedStudentIds
                 )
               ]);
-            } catch (err) {
+            } catch (err: any) {
               console.warn("Parallel fetch error in assessment grid, falling back to safe individual fetch:", err);
               try {
                 loadedAssessments = await eRaporService.getAssessmentsForClassSubject(
                   selectedAcademicYearId,
                   selectedSemesterId,
                   selectedClassId,
-                  selectedSubjectId
+                  selectedSubjectId,
+                  loadedStudentIds
                 );
-              } catch (assessErr) {
+              } catch (assessErr: any) {
                 console.error("Failed to load assessments:", assessErr);
+                const errMsg = assessErr?.message || "Gagal memuat data nilai mata pelajaran dari Firestore.";
+                setGridLoadError(errMsg);
+                setAssessmentsMap(new Map());
+                toast(errMsg, "error");
+                return;
               }
               try {
                 loadedTps = await eRaporService.getTps(
@@ -513,11 +675,12 @@ export default function ERaporTeacherInput() {
 
             setTps(loadedTps);
 
+            const defaultOwnerTeacherId = resolveSubjectOwnerTeacherId();
             const map = new Map<string, ERaporAssessment>();
             loadedStudents.forEach((st) => {
               const existing = loadedAssessments.find((a) => a.studentId === st.id);
               if (existing) {
-                map.set(st.id!, { ...existing });
+                map.set(st.id!, applyUmumSettingsToAssessment(existing, freshSettings));
               } else {
                 const defaultTpScores: ERaporAssessmentTpItem[] = loadedTps.map((t) => ({
                   tpId: t.id!,
@@ -533,7 +696,7 @@ export default function ERaporTeacherInput() {
                   studentId: st.id!,
                   studentName: st.name || "Siswa",
                   studentNis: st.nis || "",
-                  teacherId: user?.uid || "",
+                  teacherId: defaultOwnerTeacherId,
                   tpScores: defaultTpScores,
                   utsScore: null,
                   sasScore: null,
@@ -600,7 +763,9 @@ export default function ERaporTeacherInput() {
     selectedClassId,
     selectedSubjectId,
     selectedEkskulId,
-    isPondokSubject
+    isPondokSubject,
+    subjectsLoadedKey,
+    subjects
   ]);
 
   // Handle Score Changes for Rapor Umum
@@ -682,13 +847,16 @@ export default function ERaporTeacherInput() {
   const doSaveScheme = async (formToSave: typeof schemeForm) => {
     setIsSavingScheme(true);
     try {
+      const resolvedSchemeTeacherId =
+        resolveSubjectOwnerTeacherId(pondokScheme?.teacherId) || "system";
+
       const saved = await eRaporService.savePondokScheme(
         {
           academicYearId: selectedAcademicYearId,
           semesterId: selectedSemesterId,
           classId: selectedClassId,
           subjectId: selectedSubjectId,
-          teacherId: canonicalTeacherId,
+          teacherId: resolvedSchemeTeacherId,
           hasDaily: formToSave.hasDaily,
           dailyCount: formToSave.hasDaily ? formToSave.dailyCount : 0,
           dailyLabels: formToSave.hasDaily
@@ -709,44 +877,47 @@ export default function ERaporTeacherInput() {
       setSchemeLoadError(null);
       setPondokScheme(saved);
       setShowSchemeEditor(false);
-      toast("Skema Penilaian Pondok berhasil disimpan!", "success");
 
       // Recalculate in-memory assessments using the updated scheme
-      setPondokAssessmentsMap((prev) => {
-        const newMap = new Map<string, ERaporPondokAssessment>(prev);
-        newMap.forEach((ass: ERaporPondokAssessment, stId: string) => {
-          const rawScores = ass.dailyScores ? [...ass.dailyScores] : [];
-          try {
-            const calc = calculatePondokAssessmentResult({
-              scheme: saved,
-              dailyScores: rawScores,
-              utsScore: ass.utsScore,
-              semesterScore: ass.semesterScore
-            });
-            newMap.set(stId, {
-              ...ass,
-              dailyAverage: calc.dailyAverage,
-              finalScore: calc.finalScore,
-              score: calc.finalScore,
-              status:
-                calc.isComplete && Boolean(ass.ketercapaian && ass.ketercapaian.trim())
-                  ? "LENGKAP"
-                  : "BELUM_LENGKAP",
-              schemeSnapshot: {
-                hasDaily: saved.hasDaily,
-                dailyCount: saved.dailyCount,
-                hasUts: saved.hasUts,
-                hasSemester: saved.hasSemester,
-                weights: { ...saved.weights }
-              }
-            });
-          } catch (e) {
-            console.error("Recalculation error after scheme save:", e);
-          }
-        });
-        return newMap;
+      const nextMap = new Map<string, ERaporPondokAssessment>();
+      const persistedToUpdate: ERaporPondokAssessment[] = [];
+      pondokAssessmentsMap.forEach((ass: ERaporPondokAssessment, stId: string) => {
+        const recalculated = applyPondokSchemeToAssessment(ass, saved);
+        nextMap.set(stId, recalculated);
+        if (recalculated.id) {
+          persistedToUpdate.push({
+            ...recalculated,
+            subjectName: selectedSubject?.name || recalculated.subjectName || "",
+            teacherId: resolveSubjectOwnerTeacherId(recalculated.teacherId)
+          });
+        }
       });
-      setHasUnsavedChanges(true);
+      setPondokAssessmentsMap(nextMap);
+
+      if (persistedToUpdate.length > 0) {
+        try {
+          await eRaporService.saveBatchPondokAssessments(
+            persistedToUpdate,
+            user?.uid || canonicalTeacherId || "",
+            user?.name || "Guru",
+            {
+              actorUid: user?.uid || "",
+              actorRole: activeRole || user?.role || ""
+            }
+          );
+          toast("Skema Penilaian Pondok dan nilai akhir siswa berhasil diperbarui!", "success");
+        } catch (recalcPersistErr: any) {
+          console.error("Failed persisting recalculated Pondok assessments after scheme save:", recalcPersistErr);
+          toast(
+            recalcPersistErr?.message ||
+              "Skema tersimpan, namun nilai akhir di database gagal diperbarui. Klik 'Simpan Semua Nilai' untuk menyinkronkan.",
+            "error"
+          );
+          setHasUnsavedChanges(true);
+        }
+      } else {
+        toast("Skema Penilaian Pondok berhasil disimpan!", "success");
+      }
     } catch (err: any) {
       console.error("Error saving pondok scheme:", err);
       toast(err?.message || "Gagal menyimpan skema penilaian pondok.", "error");
@@ -987,8 +1158,17 @@ export default function ERaporTeacherInput() {
       return;
     }
 
+    if (schemeLoadError || gridLoadError) {
+      toast("Tidak dapat menyimpan karena pembacaan data nilai sebelumnya gagal. Silakan muat ulang terlebih dahulu.", "error");
+      return;
+    }
+
     setIsSaving(true);
     try {
+      const actorMeta = {
+        actorUid: user?.uid || "",
+        actorRole: activeRole || user?.role || ""
+      };
       if (inputMode === "MAPEL") {
         if (isPondokSubject) {
           if (!pondokScheme) {
@@ -998,7 +1178,8 @@ export default function ERaporTeacherInput() {
           }
           const list = (Array.from(pondokAssessmentsMap.values()) as ERaporPondokAssessment[]).map((ass) => ({
             ...ass,
-            teacherId: canonicalTeacherId || ass.teacherId,
+            subjectName: selectedSubject?.name || ass.subjectName || "",
+            teacherId: resolveSubjectOwnerTeacherId(ass.teacherId),
             score: ass.finalScore ?? null,
             finalScore: ass.finalScore ?? null,
             schemeSnapshot: {
@@ -1009,11 +1190,27 @@ export default function ERaporTeacherInput() {
               weights: { ...pondokScheme.weights }
             }
           }));
-          await eRaporService.saveBatchPondokAssessments(list, canonicalTeacherId || user?.uid || "", user?.name || "Guru");
+          await eRaporService.saveBatchPondokAssessments(
+            list,
+            user?.uid || canonicalTeacherId || "",
+            user?.name || "Guru",
+            actorMeta
+          );
           toast("Seluruh nilai Rapor Pondok berhasil disimpan!", "success");
         } else {
-          const list = Array.from(assessmentsMap.values());
-          await eRaporService.saveBatchAssessments(list, canonicalTeacherId || user?.uid || "", user?.name || "Guru", settings);
+          const latestSettings = await eRaporService.getSettings();
+          setSettings(latestSettings);
+          const list = (Array.from(assessmentsMap.values()) as ERaporAssessment[]).map((ass) => ({
+            ...ass,
+            teacherId: resolveSubjectOwnerTeacherId(ass.teacherId)
+          }));
+          await eRaporService.saveBatchAssessments(
+            list,
+            user?.uid || canonicalTeacherId || "",
+            user?.name || "Guru",
+            latestSettings,
+            actorMeta
+          );
           toast("Seluruh nilai Rapor Umum berhasil disimpan!", "success");
         }
       } else if (inputMode === "EKSKUL") {
@@ -1163,9 +1360,9 @@ export default function ERaporTeacherInput() {
 
           <button
             onClick={handleSaveAll}
-            disabled={isSaving || isClassLocked || !hasUnsavedChanges || !isTeacherAuthorizedForSubject}
+            disabled={isSaving || isClassLocked || !settings.isOpen || !hasUnsavedChanges || !isTeacherAuthorizedForSubject || Boolean(schemeLoadError) || Boolean(gridLoadError)}
             className={`px-4 py-2 text-xs font-semibold rounded-xl transition-all flex items-center gap-2 shadow-sm ${
-              hasUnsavedChanges && !isClassLocked && isTeacherAuthorizedForSubject
+              hasUnsavedChanges && !isClassLocked && settings.isOpen && isTeacherAuthorizedForSubject && !schemeLoadError && !gridLoadError
                 ? "bg-emerald-600 hover:bg-emerald-700 text-white animate-pulse"
                 : "bg-slate-200 dark:bg-zinc-800 text-slate-400 cursor-not-allowed"
             }`}
@@ -1244,7 +1441,20 @@ export default function ERaporTeacherInput() {
           </label>
           <select
             value={selectedAcademicYearId}
-            onChange={(e) => setSelectedAcademicYearId(e.target.value)}
+            onChange={(e) => {
+              const nextAyId = e.target.value;
+              setSelectedAcademicYearId(nextAyId);
+              const matchingSemesters = semesters.filter((s) => s.academicYearId === nextAyId);
+              if (
+                matchingSemesters.length > 0 &&
+                !matchingSemesters.some((s) => s.id === selectedSemesterId)
+              ) {
+                const preferredSem = matchingSemesters.find((s) => s.isActive) || matchingSemesters[0];
+                if (preferredSem?.id) {
+                  setSelectedSemesterId(preferredSem.id);
+                }
+              }
+            }}
             className="w-full text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-lg p-2.5 font-medium focus:ring-2 focus:ring-emerald-500"
           >
             {academicYears.map((y) => (
@@ -1307,7 +1517,7 @@ export default function ERaporTeacherInput() {
               className="w-full text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-lg p-2.5 font-medium focus:ring-2 focus:ring-emerald-500"
             >
               {subjects.map((s) => {
-                const isP = s.subjectType === "PONDOK" || s.categoryType === "diniyah_pondok";
+                const isP = getSubjectGroupType(s) === "KEPESANTRENAN";
                 return (
                   <option key={s.id} value={s.id}>
                     {s.name} ({s.code}) {isP ? "⭐ [PONDOK]" : ""}
@@ -1494,6 +1704,7 @@ export default function ERaporTeacherInput() {
                       <label className="flex items-center gap-2.5 cursor-pointer font-bold text-xs text-slate-800 dark:text-zinc-200">
                         <input
                           type="checkbox"
+                          disabled={isInputDisabled}
                           checked={schemeForm.hasDaily}
                           onChange={(e) => {
                             const checked = e.target.checked;
@@ -1506,7 +1717,7 @@ export default function ERaporTeacherInput() {
                               }
                             }));
                           }}
-                          className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 border-slate-300"
+                          className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 border-slate-300 disabled:opacity-50"
                         />
                         Penilaian Harian (PH)
                       </label>
@@ -1521,13 +1732,14 @@ export default function ERaporTeacherInput() {
                               type="number"
                               min={1}
                               max={10}
+                              disabled={isInputDisabled}
                               value={schemeForm.dailyCount}
                               onChange={(e) => {
                                 const val = parseInt(e.target.value) || 1;
                                 const clamped = Math.max(1, Math.min(10, val));
                                 setSchemeForm((prev) => ({ ...prev, dailyCount: clamped }));
                               }}
-                              className="w-16 h-8 text-center text-xs font-bold rounded-lg border bg-white dark:bg-zinc-900 border-slate-300 dark:border-zinc-700 text-slate-800 dark:text-zinc-100"
+                              className="w-16 h-8 text-center text-xs font-bold rounded-lg border bg-white dark:bg-zinc-900 border-slate-300 dark:border-zinc-700 text-slate-800 dark:text-zinc-100 disabled:opacity-50"
                             />
                           </div>
 
@@ -1539,6 +1751,7 @@ export default function ERaporTeacherInput() {
                               type="number"
                               min={0}
                               max={100}
+                              disabled={isInputDisabled}
                               value={schemeForm.weights.daily}
                               onChange={(e) => {
                                 const val = parseInt(e.target.value) || 0;
@@ -1547,7 +1760,7 @@ export default function ERaporTeacherInput() {
                                   weights: { ...prev.weights, daily: Math.max(0, Math.min(100, val)) }
                                 }));
                               }}
-                              className="w-16 h-8 text-center text-xs font-bold rounded-lg border bg-white dark:bg-zinc-900 border-slate-300 dark:border-zinc-700 text-slate-800 dark:text-zinc-100"
+                              className="w-16 h-8 text-center text-xs font-bold rounded-lg border bg-white dark:bg-zinc-900 border-slate-300 dark:border-zinc-700 text-slate-800 dark:text-zinc-100 disabled:opacity-50"
                             />
                           </div>
                         </div>
@@ -1565,6 +1778,7 @@ export default function ERaporTeacherInput() {
                       <label className="flex items-center gap-2.5 cursor-pointer font-bold text-xs text-slate-800 dark:text-zinc-200">
                         <input
                           type="checkbox"
+                          disabled={isInputDisabled}
                           checked={schemeForm.hasUts}
                           onChange={(e) => {
                             const checked = e.target.checked;
@@ -1577,7 +1791,7 @@ export default function ERaporTeacherInput() {
                               }
                             }));
                           }}
-                          className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 border-slate-300"
+                          className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 border-slate-300 disabled:opacity-50"
                         />
                         Ujian Tengah Semester (UTS)
                       </label>
@@ -1592,6 +1806,7 @@ export default function ERaporTeacherInput() {
                               type="number"
                               min={0}
                               max={100}
+                              disabled={isInputDisabled}
                               value={schemeForm.weights.uts}
                               onChange={(e) => {
                                 const val = parseInt(e.target.value) || 0;
@@ -1600,7 +1815,7 @@ export default function ERaporTeacherInput() {
                                   weights: { ...prev.weights, uts: Math.max(0, Math.min(100, val)) }
                                 }));
                               }}
-                              className="w-16 h-8 text-center text-xs font-bold rounded-lg border bg-white dark:bg-zinc-900 border-slate-300 dark:border-zinc-700 text-slate-800 dark:text-zinc-100"
+                              className="w-16 h-8 text-center text-xs font-bold rounded-lg border bg-white dark:bg-zinc-900 border-slate-300 dark:border-zinc-700 text-slate-800 dark:text-zinc-100 disabled:opacity-50"
                             />
                           </div>
                         </div>
@@ -1618,6 +1833,7 @@ export default function ERaporTeacherInput() {
                       <label className="flex items-center gap-2.5 cursor-pointer font-bold text-xs text-slate-800 dark:text-zinc-200">
                         <input
                           type="checkbox"
+                          disabled={isInputDisabled}
                           checked={schemeForm.hasSemester}
                           onChange={(e) => {
                             const checked = e.target.checked;
@@ -1630,7 +1846,7 @@ export default function ERaporTeacherInput() {
                               }
                             }));
                           }}
-                          className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 border-slate-300"
+                          className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 border-slate-300 disabled:opacity-50"
                         />
                         Semesteran / UAS
                       </label>
@@ -1645,6 +1861,7 @@ export default function ERaporTeacherInput() {
                               type="number"
                               min={0}
                               max={100}
+                              disabled={isInputDisabled}
                               value={schemeForm.weights.semester}
                               onChange={(e) => {
                                 const val = parseInt(e.target.value) || 0;
@@ -1653,7 +1870,7 @@ export default function ERaporTeacherInput() {
                                   weights: { ...prev.weights, semester: Math.max(0, Math.min(100, val)) }
                                 }));
                               }}
-                              className="w-16 h-8 text-center text-xs font-bold rounded-lg border bg-white dark:bg-zinc-900 border-slate-300 dark:border-zinc-700 text-slate-800 dark:text-zinc-100"
+                              className="w-16 h-8 text-center text-xs font-bold rounded-lg border bg-white dark:bg-zinc-900 border-slate-300 dark:border-zinc-700 text-slate-800 dark:text-zinc-100 disabled:opacity-50"
                             />
                           </div>
                         </div>
@@ -1795,7 +2012,7 @@ export default function ERaporTeacherInput() {
                         studentId: st.id!,
                         studentName: st.name || "Santri",
                         studentNis: st.nis || "",
-                        teacherId: user?.uid || "",
+                        teacherId: resolveSubjectOwnerTeacherId(pondokScheme?.teacherId),
                         dailyScores: [],
                         dailyAverage: null,
                         utsScore: null,
@@ -1930,6 +2147,15 @@ export default function ERaporTeacherInput() {
             )}
           </div>
         ) : inputMode === "MAPEL" ? (
+          gridLoadError ? (
+            <div className="p-12 text-center text-rose-600 dark:text-rose-400 space-y-2">
+              <AlertTriangle className="w-8 h-8 mx-auto text-rose-500 mb-2" />
+              <p className="text-sm font-semibold">Tidak Dapat Membuka Lembar Nilai Rapor Umum</p>
+              <p className="text-xs text-rose-500/90 dark:text-rose-300/80 max-w-md mx-auto">
+                {gridLoadError}
+              </p>
+            </div>
+          ) : (
           /* ==================== 2. RAPOR UMUM MATRIX ==================== */
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
@@ -2058,6 +2284,7 @@ export default function ERaporTeacherInput() {
               </tbody>
             </table>
           </div>
+          )
         ) : (
           /* ==================== 3. RAPOR EKSTRAKURIKULER MATRIX ==================== */
           <div className="overflow-x-auto">

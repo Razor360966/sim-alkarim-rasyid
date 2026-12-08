@@ -5,7 +5,7 @@ import { eRaporService } from "../services/eRapor.service";
 import { classService } from "../services/classService";
 import { subjectService } from "../services/subjectService";
 import { scheduleService } from "../services/schedule.service";
-import { teacherAssignmentService } from "../services/teacherAssignment.service";
+import { getTodayDateString, teacherAssignmentService } from "../services/teacherAssignment.service";
 import { useHomeroomAssignment } from "../hooks/useHomeroomAssignment";
 import {
   getEffectiveRaporRole,
@@ -65,6 +65,7 @@ export default function ERaporLegerPage() {
     isLoading: isHomeroomLoading
   } = useHomeroomAssignment();
   const [teacherAllowedSubjectIds, setTeacherAllowedSubjectIds] = useState<string[] | null>(null);
+  const [teacherClassSubjectsMap, setTeacherClassSubjectsMap] = useState<Record<string, string[]>>({});
   const isAdminOrPimpinan = isPrivilegedRaporRole(user, activeRole);
   const isWaliKelas = !isAdminOrPimpinan && isHomeroomTeacher;
   const effectiveRole = getEffectiveRaporRole(user, activeRole);
@@ -160,38 +161,80 @@ export default function ERaporLegerPage() {
               [canonicalTeacherId, user?.teacherId, user?.uid, user?.userId]
                 .filter((v): v is string => Boolean(v && v.trim() !== ""))
             );
-            const [schedules, assignments] = await Promise.all([
+            const [schedules, assignments, pointers] = await Promise.all([
               scheduleService.getSchedules(),
-              teacherAssignmentService.getTeacherAssignments().catch(() => [])
+              teacherAssignmentService.getTeacherAssignments().catch(() => []),
+              teacherAssignmentService.getActiveTeacherAssignmentPointers().catch(() => [])
             ]);
-            const taughtScheds = schedules.filter(s => s.teacherId && teacherKeys.has(s.teacherId));
-            const taughtAssigns = assignments.filter(
-              a => a.isActive !== false && a.teacherId && teacherKeys.has(a.teacherId)
-            );
 
-            const taughtClassIds = new Set<string>([
-              ...taughtScheds.map(s => s.classId).filter(Boolean),
-              ...taughtAssigns.map(a => a.classId).filter(Boolean)
-            ]);
+            const todayStr = getTodayDateString();
+            const isWindowActive = (from?: string | null, until?: string | null) =>
+              (!from || todayStr >= from) && (!until || todayStr <= until);
+
+            const classToSubjects: Record<string, Set<string>> = {};
+            const explicitPairs = new Set<string>();
+            const addPair = (clsId: string, subId: string) => {
+              if (!clsId || !subId) return;
+              if (!classToSubjects[clsId]) classToSubjects[clsId] = new Set<string>();
+              classToSubjects[clsId].add(subId);
+            };
+
+            pointers.forEach((p) => {
+              if (!p.classId || !p.subjectId) return;
+              explicitPairs.add(`${p.classId}_${p.subjectId}`);
+              if (p.isActive === false) return;
+              const matchesPrimary = p.teacherId && teacherKeys.has(p.teacherId) && isWindowActive(p.effectiveFrom, p.effectiveUntil);
+              const matchesPending = p.pendingTeacherId && teacherKeys.has(p.pendingTeacherId) && isWindowActive(p.pendingEffectiveFrom, p.pendingEffectiveUntil);
+              if (matchesPrimary || matchesPending) {
+                addPair(p.classId, p.subjectId);
+              }
+            });
+
+            assignments.forEach((a) => {
+              if (!a.classId || !a.subjectId) return;
+              const pairKey = `${a.classId}_${a.subjectId}`;
+              if (explicitPairs.has(pairKey)) return;
+              if (a.isActive !== false && a.teacherId && teacherKeys.has(a.teacherId)) {
+                addPair(a.classId, a.subjectId);
+              }
+            });
+
+            schedules.forEach((s) => {
+              if (!s.classId || !s.subjectId || !s.teacherId || !teacherKeys.has(s.teacherId)) return;
+              const pairKey = `${s.classId}_${s.subjectId}`;
+              if (!explicitPairs.has(pairKey)) {
+                addPair(s.classId, s.subjectId);
+              }
+            });
+
+            const normalizedMap: Record<string, string[]> = {};
+            const allAllowedSet = new Set<string>();
+            Object.entries(classToSubjects).forEach(([clsId, subSet]) => {
+              const list = Array.from(subSet);
+              if (list.length > 0) {
+                normalizedMap[clsId] = list;
+                list.forEach((id) => allAllowedSet.add(id));
+              }
+            });
+
+            const taughtClassIds = new Set(Object.keys(normalizedMap));
             const scopedTeacherClasses = activeClasses.filter(
               c => taughtClassIds.has(c.id) || (c.classId && taughtClassIds.has(c.classId))
             );
+            setTeacherClassSubjectsMap(normalizedMap);
             setClasses(scopedTeacherClasses);
-            setSelectedClassId(scopedTeacherClasses[0]?.id || scopedTeacherClasses[0]?.classId || "");
+            const firstClassId = scopedTeacherClasses[0]?.id || scopedTeacherClasses[0]?.classId || "";
+            setSelectedClassId(firstClassId);
 
-            const schedSubIds = taughtScheds.map(s => s.subjectId);
-            const assignSubIds = taughtAssigns.map(a => a.subjectId);
-            const directSubIds = subjectList
-              .filter(sub => sub.teacherId && teacherKeys.has(sub.teacherId))
-              .map(sub => sub.id);
-
-            const combined = Array.from(new Set([...schedSubIds, ...assignSubIds, ...directSubIds])).filter(Boolean);
+            const combined = Array.from(allAllowedSet);
             setTeacherAllowedSubjectIds(combined);
 
-            if (combined.length > 0) {
-              setSelectedSubjectId(combined[0]);
+            const initialClassSubs = normalizedMap[firstClassId] || combined;
+            if (initialClassSubs.length > 0) {
+              setSelectedSubjectId(initialClassSubs[0]);
             }
           } else {
+            setTeacherClassSubjectsMap({});
             setClasses(activeClasses);
             const initialClassId = activeClasses[0]?.id || activeClasses[0]?.classId || "";
             setSelectedClassId(initialClassId);
@@ -208,6 +251,23 @@ export default function ERaporLegerPage() {
     initMasterData();
   }, [user, activeRole, isHomeroomLoading, isWaliKelas, isPureGuru, canAccessLeger, canonicalTeacherId, assignedClass]);
 
+  const classScopedTeacherSubjectIds = useMemo(() => {
+    if (!isPureGuru) return null;
+    if (selectedClassId && teacherClassSubjectsMap[selectedClassId]) {
+      return teacherClassSubjectsMap[selectedClassId];
+    }
+    return teacherAllowedSubjectIds || [];
+  }, [isPureGuru, selectedClassId, teacherClassSubjectsMap, teacherAllowedSubjectIds]);
+
+  // Keep selectedSubjectId valid for Pure Guru when class changes
+  useEffect(() => {
+    if (!isPureGuru || !classScopedTeacherSubjectIds) return;
+    if (classScopedTeacherSubjectIds.length === 0) return;
+    if (selectedSubjectId !== "ALL" && !classScopedTeacherSubjectIds.includes(selectedSubjectId)) {
+      setSelectedSubjectId(classScopedTeacherSubjectIds[0]);
+    }
+  }, [isPureGuru, classScopedTeacherSubjectIds, selectedSubjectId]);
+
   // Load Leger Data whenever class, allowed subjects, or filter changes
   const loadLegerData = async () => {
     if (!selectedClassId || !canAccessLeger) return;
@@ -218,7 +278,7 @@ export default function ERaporLegerPage() {
       return;
     }
 
-    if (isPureGuru && (!teacherAllowedSubjectIds || teacherAllowedSubjectIds.length === 0)) {
+    if (isPureGuru && (!classScopedTeacherSubjectIds || classScopedTeacherSubjectIds.length === 0)) {
       setLegerEntries([]);
       setLegerColumns([]);
       setIsLoading(false);
@@ -230,10 +290,10 @@ export default function ERaporLegerPage() {
 
       // Construct subject filter list
       let allowedIds: string[] | undefined = undefined;
-      if (isPureGuru && teacherAllowedSubjectIds) {
-        allowedIds = selectedSubjectId !== "ALL" && teacherAllowedSubjectIds.includes(selectedSubjectId)
+      if (isPureGuru && classScopedTeacherSubjectIds) {
+        allowedIds = selectedSubjectId !== "ALL" && classScopedTeacherSubjectIds.includes(selectedSubjectId)
           ? [selectedSubjectId]
-          : teacherAllowedSubjectIds;
+          : classScopedTeacherSubjectIds;
       } else if (selectedSubjectId !== "ALL") {
         allowedIds = [selectedSubjectId];
       }
@@ -247,9 +307,9 @@ export default function ERaporLegerPage() {
       setLegerEntries(res.entries);
       setLegerColumns(res.columns);
       setLegerStats(res.stats);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to fetch Leger data:", err);
-      toast("Gagal memuat histori Leger nilai.", "error");
+      toast(err?.message || "Gagal memuat histori Leger nilai.", "error");
     } finally {
       setIsLoading(false);
     }
@@ -257,23 +317,23 @@ export default function ERaporLegerPage() {
 
   useEffect(() => {
     loadLegerData();
-  }, [selectedClassId, selectedSubjectId, subjectTypeFilter, teacherAllowedSubjectIds, classes]);
+  }, [selectedClassId, selectedSubjectId, subjectTypeFilter, classScopedTeacherSubjectIds, classes]);
 
   // Current selected class object
   const currentClassObject = classes.find(c => c.classId === selectedClassId || c.name === selectedClassId);
 
   // Pure Guru subjects list
   const pureGuruSubjects = useMemo(() => {
-    if (!isPureGuru || !teacherAllowedSubjectIds) return [];
-    return subjects.filter(s => teacherAllowedSubjectIds.includes(s.id));
-  }, [isPureGuru, teacherAllowedSubjectIds, subjects]);
+    if (!isPureGuru || !classScopedTeacherSubjectIds) return [];
+    return subjects.filter(s => classScopedTeacherSubjectIds.includes(s.id));
+  }, [isPureGuru, classScopedTeacherSubjectIds, subjects]);
 
   // Active subjects to show in table header groups
   const activeSubjects = useMemo(() => {
     let filtered = subjects.filter(s => isSubjectReportVisible(s));
 
-    if (isPureGuru && teacherAllowedSubjectIds) {
-      filtered = filtered.filter(s => teacherAllowedSubjectIds.includes(s.id));
+    if (isPureGuru && classScopedTeacherSubjectIds) {
+      filtered = filtered.filter(s => classScopedTeacherSubjectIds.includes(s.id));
     }
 
     if (subjectTypeFilter === "UMUM") {
@@ -308,7 +368,7 @@ export default function ERaporLegerPage() {
     });
 
     return finalSubs;
-  }, [subjects, isPureGuru, teacherAllowedSubjectIds, subjectTypeFilter, selectedSubjectId, legerEntries]);
+  }, [subjects, isPureGuru, classScopedTeacherSubjectIds, teacherAllowedSubjectIds, subjectTypeFilter, selectedSubjectId, legerEntries]);
 
   // Active semester columns
   const activeColumns = useMemo(() => {

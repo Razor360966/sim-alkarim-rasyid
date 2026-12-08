@@ -45,8 +45,12 @@ export interface ERaporAssessment {
   description?: string; // Capaian kompetensi (auto or manual edit)
   notes?: string;
   createdAt?: string;
+  createdBy?: string;
+  createdByUid?: string;
   updatedAt?: string;
   updatedBy?: string;
+  updatedByUid?: string;
+  updatedByRole?: string;
 }
 
 export interface ERaporPondokScheme {
@@ -73,7 +77,9 @@ export interface ERaporPondokScheme {
   createdAt: string;
   updatedAt: string;
   createdBy?: string;
+  createdByUid?: string;
   updatedBy?: string;
+  updatedByUid?: string;
 }
 
 export interface ERaporPondokAssessment {
@@ -114,8 +120,12 @@ export interface ERaporPondokAssessment {
   };
 
   createdAt?: string;
+  createdBy?: string;
+  createdByUid?: string;
   updatedAt?: string;
   updatedBy?: string;
+  updatedByUid?: string;
+  updatedByRole?: string;
 }
 
 export interface ERaporExtracurricular {

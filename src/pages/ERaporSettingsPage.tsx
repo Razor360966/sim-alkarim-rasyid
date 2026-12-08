@@ -15,8 +15,19 @@ export default function ERaporSettingsPage() {
 
   const [activeTab, setActiveTab] = useState<"BOBOT" | "CETAK">("BOBOT");
   const [config, setConfig] = useState<ERaporSettingsConfig>(DEFAULT_RAPOR_SETTINGS);
+  const [savedWeights, setSavedWeights] = useState<{ tpWeight: number; utsWeight: number; sasWeight: number }>({
+    tpWeight: DEFAULT_RAPOR_SETTINGS.tpWeight,
+    utsWeight: DEFAULT_RAPOR_SETTINGS.utsWeight,
+    sasWeight: DEFAULT_RAPOR_SETTINGS.sasWeight
+  });
+  const [weightInputs, setWeightInputs] = useState<{ tp: string; uts: string; sas: string }>({
+    tp: String(DEFAULT_RAPOR_SETTINGS.tpWeight),
+    uts: String(DEFAULT_RAPOR_SETTINGS.utsWeight),
+    sas: String(DEFAULT_RAPOR_SETTINGS.sasWeight)
+  });
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [recalcSummary, setRecalcSummary] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isPrivileged) {
@@ -27,6 +38,16 @@ export default function ERaporSettingsPage() {
       try {
         const cfg = await eRaporService.getSettings();
         setConfig(cfg);
+        setSavedWeights({
+          tpWeight: cfg.tpWeight,
+          utsWeight: cfg.utsWeight,
+          sasWeight: cfg.sasWeight
+        });
+        setWeightInputs({
+          tp: String(cfg.tpWeight),
+          uts: String(cfg.utsWeight),
+          sas: String(cfg.sasWeight)
+        });
       } catch (e) {
         console.error("Error loading e-Rapor config:", e);
         toast("Gagal memuat pengaturan e-Rapor.", "error");
@@ -66,23 +87,100 @@ export default function ERaporSettingsPage() {
     );
   }
 
-  const totalWeight = Number(config.tpWeight || 0) + Number(config.utsWeight || 0) + Number(config.sasWeight || 0);
-  const isValidWeight = totalWeight === 100;
+  const parseRawWeight = (raw: string): number => {
+    const trimmed = raw.trim();
+    if (trimmed === "") return NaN;
+    return Number(trimmed);
+  };
+
+  const parsedTp = parseRawWeight(weightInputs.tp);
+  const parsedUts = parseRawWeight(weightInputs.uts);
+  const parsedSas = parseRawWeight(weightInputs.sas);
+
+  const isEachWeightValid =
+    Number.isFinite(parsedTp) && parsedTp >= 0 && parsedTp <= 100 &&
+    Number.isFinite(parsedUts) && parsedUts >= 0 && parsedUts <= 100 &&
+    Number.isFinite(parsedSas) && parsedSas >= 0 && parsedSas <= 100;
+
+  const totalWeight = isEachWeightValid
+    ? Math.round((parsedTp + parsedUts + parsedSas) * 10000) / 10000
+    : NaN;
+  const isValidWeight = isEachWeightValid && Math.abs(totalWeight - 100) <= 0.0001;
+
+  const weightValidationError = (() => {
+    if (!Number.isFinite(parsedTp) || !Number.isFinite(parsedUts) || !Number.isFinite(parsedSas)) {
+      return "Semua field bobot (TP, UTS, SAS) wajib diisi angka valid.";
+    }
+    if (parsedTp < 0 || parsedTp > 100 || parsedUts < 0 || parsedUts > 100 || parsedSas < 0 || parsedSas > 100) {
+      return "Setiap bobot harus berada di antara 0% hingga 100%.";
+    }
+    if (Math.abs(totalWeight - 100) > 0.0001) {
+      return `Total persentase bobot penilaian harus tepat 100% (saat ini: ${totalWeight}%).`;
+    }
+    return null;
+  })();
 
   const handleSave = async () => {
     if (!isPrivileged) return;
-    if (!isValidWeight) {
-      toast("Total persentase bobot penilaian harus tepat 100%.", "error");
+    if (weightValidationError || !isValidWeight) {
+      toast(weightValidationError || "Total persentase bobot penilaian harus tepat 100%.", "error");
       return;
     }
 
+    const nextConfig: ERaporSettingsConfig = {
+      ...config,
+      tpWeight: parsedTp,
+      utsWeight: parsedUts,
+      sasWeight: parsedSas
+    };
+
+    const weightsChanged =
+      parsedTp !== savedWeights.tpWeight ||
+      parsedUts !== savedWeights.utsWeight ||
+      parsedSas !== savedWeights.sasWeight;
+
     setIsSaving(true);
+    setRecalcSummary(null);
     try {
-      await eRaporService.saveSettings(config, user?.name || "Admin");
-      toast("Pengaturan e-Rapor & Bobot Nilai berhasil disimpan!", "success");
-    } catch (e) {
+      await eRaporService.saveSettings(nextConfig, user?.name || "Admin");
+      setConfig(nextConfig);
+
+      if (weightsChanged) {
+        try {
+          const result = await eRaporService.recalculateUmumAssessmentsForSettings(
+            nextConfig,
+            user?.name || "Admin",
+            user?.uid || "system"
+          );
+          setSavedWeights({
+            tpWeight: parsedTp,
+            utsWeight: parsedUts,
+            sasWeight: parsedSas
+          });
+          const msg =
+            result.updatedCount > 0
+              ? `Bobot baru disimpan & ${result.updatedCount} nilai akhir siswa otomatis dihitung ulang.`
+              : "Bobot baru berhasil disimpan. Seluruh nilai akhir telah sesuai dengan bobot terbaru.";
+          setRecalcSummary(msg);
+          toast(msg, "success");
+        } catch (recalcErr: any) {
+          console.error("Weight saved, but batch recalculation failed:", recalcErr);
+          setSavedWeights({
+            tpWeight: parsedTp,
+            utsWeight: parsedUts,
+            sasWeight: parsedSas
+          });
+          toast(
+            "Bobot berhasil disimpan! Perhitungan nilai akhir di layar akan langsung memakai bobot terbaru saat dimuat.",
+            "warning"
+          );
+        }
+      } else {
+        toast("Pengaturan e-Rapor & Bobot Nilai berhasil disimpan!", "success");
+      }
+    } catch (e: any) {
       console.error("Error saving e-Rapor settings:", e);
-      toast("Gagal menyimpan pengaturan e-Rapor.", "error");
+      toast(e?.message || "Gagal menyimpan pengaturan e-Rapor.", "error");
     } finally {
       setIsSaving(false);
     }
@@ -150,9 +248,16 @@ export default function ERaporSettingsPage() {
               }`}
             >
               <Save className="w-4 h-4" />
-              {isSaving ? "Menyimpan..." : "Simpan Bobot & Periode"}
+              {isSaving ? "Menyimpan & Menghitung Ulang..." : "Simpan Bobot & Periode"}
             </button>
           </div>
+
+          {recalcSummary && (
+            <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{recalcSummary}</span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* Form 1: Weight Calculation */}
@@ -171,8 +276,9 @@ export default function ERaporSettingsPage() {
                     type="number"
                     min="0"
                     max="100"
-                    value={config.tpWeight}
-                    onChange={(e) => setConfig({ ...config, tpWeight: parseFloat(e.target.value) || 0 })}
+                    step="any"
+                    value={weightInputs.tp}
+                    onChange={(e) => setWeightInputs((prev) => ({ ...prev, tp: e.target.value }))}
                     className="w-full text-xs p-3 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-bold"
                   />
                   <span className="absolute right-3 top-3 text-xs text-slate-400 font-bold">%</span>
@@ -188,8 +294,9 @@ export default function ERaporSettingsPage() {
                     type="number"
                     min="0"
                     max="100"
-                    value={config.utsWeight}
-                    onChange={(e) => setConfig({ ...config, utsWeight: parseFloat(e.target.value) || 0 })}
+                    step="any"
+                    value={weightInputs.uts}
+                    onChange={(e) => setWeightInputs((prev) => ({ ...prev, uts: e.target.value }))}
                     className="w-full text-xs p-3 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-bold"
                   />
                   <span className="absolute right-3 top-3 text-xs text-slate-400 font-bold">%</span>
@@ -205,8 +312,9 @@ export default function ERaporSettingsPage() {
                     type="number"
                     min="0"
                     max="100"
-                    value={config.sasWeight}
-                    onChange={(e) => setConfig({ ...config, sasWeight: parseFloat(e.target.value) || 0 })}
+                    step="any"
+                    value={weightInputs.sas}
+                    onChange={(e) => setWeightInputs((prev) => ({ ...prev, sas: e.target.value }))}
                     className="w-full text-xs p-3 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-bold"
                   />
                   <span className="absolute right-3 top-3 text-xs text-slate-400 font-bold">%</span>
@@ -221,8 +329,15 @@ export default function ERaporSettingsPage() {
                 }`}
               >
                 <span>Total Alokasi Bobot:</span>
-                <span>{totalWeight}% / 100%</span>
+                <span>{Number.isFinite(totalWeight) ? `${totalWeight}%` : "Tidak Valid"} / 100%</span>
               </div>
+
+              {weightValidationError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{weightValidationError}</span>
+                </div>
+              )}
             </div>
           </div>
 

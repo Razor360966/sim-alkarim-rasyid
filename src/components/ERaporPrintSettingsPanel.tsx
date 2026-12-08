@@ -68,7 +68,17 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
   const handleSave = async () => {
     setIsSaving(true);
     try {
-      await eRaporService.saveSettings(config, user?.name || "Admin");
+      await eRaporService.saveSettings(
+        {
+          generalReport: config.generalReport,
+          pesantrenReport: config.pesantrenReport,
+          generalReportHeader: config.generalReportHeader,
+          pesantrenReportHeader: config.pesantrenReportHeader,
+          headmasterName: config.headmasterName,
+          headmasterSignatureUrl: config.headmasterSignatureUrl
+        },
+        user?.name || "Admin"
+      );
 
       // Also sync school identity SSOT
       if (config.headmasterName) {

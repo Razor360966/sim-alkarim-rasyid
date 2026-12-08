@@ -136,12 +136,38 @@ export function computeActiveAssignmentPointer(
     (a) => Boolean(a.effectiveUntil) && (a.effectiveUntil as string) < todayStr
   );
 
+  // If all assignments have expired and no future replacement is scheduled, mark pointer inactive
+  if (activeTodayCandidates.length === 0 && futureCandidates.length === 0 && pastCandidates.length > 0) {
+    const latestExpired = pastCandidates[pastCandidates.length - 1];
+    return {
+      id: baseDocId,
+      assignmentId: latestExpired.id || baseDocId,
+      academicYearId,
+      semesterId,
+      subjectId,
+      subjectName: latestExpired.subjectName || "",
+      classId,
+      className: latestExpired.className || "",
+      ...(latestExpired.gradeLevel ? { gradeLevel: latestExpired.gradeLevel } : {}),
+      teacherId: "",
+      teacherName: "Belum Ditentukan",
+      effectiveFrom: latestExpired.effectiveFrom || null,
+      effectiveUntil: latestExpired.effectiveUntil || null,
+      pendingAssignmentId: null,
+      pendingTeacherId: null,
+      pendingTeacherName: null,
+      pendingEffectiveFrom: null,
+      pendingEffectiveUntil: null,
+      isActive: false,
+      updatedAt: now,
+      updatedBy
+    };
+  }
+
   const currentPrimary =
     activeTodayCandidates.length > 0
       ? activeTodayCandidates[activeTodayCandidates.length - 1]
-      : pastCandidates.length > 0
-        ? pastCandidates[pastCandidates.length - 1]
-        : activeRecords[0];
+      : activeRecords[0];
 
   const nextFuture = futureCandidates.length > 0 ? futureCandidates[0] : null;
   const includePending = Boolean(nextFuture && nextFuture.id !== currentPrimary.id);
@@ -312,6 +338,24 @@ export const teacherAssignmentService = {
   },
 
   /**
+   * Get all deterministic active_teacher_assignments pointers
+   */
+  async getActiveTeacherAssignmentPointers(): Promise<ActiveTeacherAssignmentPointer[]> {
+    const colRef = collection(db, ACTIVE_COLLECTION_NAME);
+    try {
+      const snapshot = await getDocs(colRef);
+      const items: ActiveTeacherAssignmentPointer[] = [];
+      snapshot.forEach((d) => {
+        items.push({ id: d.id, ...(d.data() as any) });
+      });
+      return items;
+    } catch (error) {
+      console.warn("Could not load active_teacher_assignments pointers:", error);
+      return [];
+    }
+  },
+
+  /**
    * Get teacher assignments by academic period
    */
   async getTeacherAssignmentsByPeriod(
@@ -334,6 +378,33 @@ export const teacherAssignmentService = {
       return items;
     } catch (error) {
       handleFirestoreError(error, OperationType.GET, COLLECTION_NAME);
+      return [];
+    }
+  },
+
+  /**
+   * Get deterministic active_teacher_assignments pointers by academic period
+   */
+  async getActiveTeacherAssignmentPointersByPeriod(
+    academicYearId: string,
+    semesterId: string
+  ): Promise<ActiveTeacherAssignmentPointer[]> {
+    if (!academicYearId || !semesterId) return [];
+    const colRef = collection(db, ACTIVE_COLLECTION_NAME);
+    try {
+      const q = query(
+        colRef,
+        where("academicYearId", "==", academicYearId),
+        where("semesterId", "==", semesterId)
+      );
+      const snapshot = await getDocs(q);
+      const items: ActiveTeacherAssignmentPointer[] = [];
+      snapshot.forEach((d) => {
+        items.push({ id: d.id, ...(d.data() as any) });
+      });
+      return items;
+    } catch (error) {
+      console.warn("Could not load active_teacher_assignments pointers:", error);
       return [];
     }
   },

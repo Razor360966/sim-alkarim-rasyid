@@ -12,6 +12,7 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return isAuthenticated() && (
+        'email' in request.auth.token &&
         request.auth.token.email is string &&
         request.auth.token.email.lower() == "razor6155@gmail.com"
       );
@@ -135,7 +136,7 @@ service cloud.firestore {
     }
 
     function currentWibDateString() {
-      let wib = request.time + duration.time(7, 0, 0);
+      let wib = request.time + duration.value(7, 'h');
       let months = ['00', '01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'];
       let days = ['00', '01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28', '29', '30', '31'];
       return string(wib.year()) + '-' + months[wib.month()] + '-' + days[wib.day()];
@@ -146,16 +147,20 @@ service cloud.firestore {
         (!(effUntil is string) || effUntil.size() == 0 || todayStr <= effUntil);
     }
 
-    function isClassVerificationLocked(ayId, semId, clsId) {
+    function isClassVerificationLockedChecked(ayId, semId, clsId) {
       let safeKey = sanitizeIdPart(ayId) + '_' + sanitizeIdPart(semId) + '_' + sanitizeIdPart(clsId);
       let verifPath = /databases/$(database)/documents/e_rapor_class_verifications/$(safeKey);
+      return exists(verifPath) && (
+        get(verifPath).data.status == 'LOCKED' ||
+        get(verifPath).data.status == 'TERVERIFIKASI'
+      );
+    }
+
+    function isClassVerificationLocked(ayId, semId, clsId) {
       return ayId is string && ayId.size() > 0 &&
         semId is string && semId.size() > 0 &&
         clsId is string && clsId.size() > 0 &&
-        exists(verifPath) && (
-          get(verifPath).data.status == 'LOCKED' ||
-          get(verifPath).data.status == 'TERVERIFIKASI'
-        );
+        isClassVerificationLockedChecked(ayId, semId, clsId);
     }
 
     function canManageLeave() {
@@ -186,10 +191,16 @@ service cloud.firestore {
       return teacherDocId is string &&
         teacherDocId.size() > 0 &&
         teacherDocId.matches('^[^/]+$') &&
-        request.auth.token.email is string &&
-        exists(/databases/$(database)/documents/teachers/$(teacherDocId)) &&
-        get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('email', '') is string &&
-        get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('email', '').lower() == request.auth.token.email.lower();
+        exists(/databases/$(database)/documents/teachers/$(teacherDocId)) && (
+          get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('userId', '') == request.auth.uid ||
+          (
+            getUserTeacherId() == '' &&
+            'email' in request.auth.token &&
+            request.auth.token.email is string &&
+            get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('email', '') is string &&
+            get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('email', '').lower() == request.auth.token.email.lower()
+          )
+        );
     }
 
     function isHomeroomMatched(classId) {
@@ -197,7 +208,7 @@ service cloud.firestore {
       let hrId = cls.get('homeroomTeacherId', '');
       let wkId = cls.get('waliKelasId', '');
       let tid = getUserTeacherId();
-      let uidField = (hasUserDoc() && getUserData().get('userId', '') is string) ? getUserData().get('userId', '') : '';
+      let uidField = getUserUidField();
       return (
         hrId is string && hrId.size() > 0 && (
           hrId == request.auth.uid ||
@@ -206,7 +217,7 @@ service cloud.firestore {
           isTeacherEmailMatch(hrId)
         )
       ) || (
-        wkId is string && wkId.size() > 0 && (
+        wkId is string && wkId.size() > 0 && wkId != hrId && (
           wkId == request.auth.uid ||
           (tid != '' && wkId == tid) ||
           (uidField != '' && wkId == uidField) ||
@@ -225,15 +236,25 @@ service cloud.firestore {
 
     function isUserDocGuru() {
       let u = getUserData();
-      let r = (u.get('role', '') is string) ? u.get('role', '').lower() : '';
+      let r = (u.get('role', '') is string) ? u.get('role', '').lower().trim() : '';
       let rs = (u.get('roles', []) is list) ? u.get('roles', []) : [];
-      return r in ['guru', 'guru halaqoh', 'guru_halaqoh', 'musrif', 'wali kelas', 'wali_kelas', 'walikelas'] ||
+      return r in [
+        'guru', 'guru halaqoh', 'guru_halaqoh', 'musrif',
+        'wali kelas', 'wali_kelas', 'walikelas',
+        'guru mapel', 'guru_mapel', 'guru pondok', 'guru_pondok',
+        'guru kepesantrenan', 'guru_kepesantrenan', 'guru tahfidz', 'guru_tahfidz'
+      ] ||
         rs.hasAny([
           'guru', 'Guru', 'GURU',
           'guru halaqoh', 'Guru Halaqoh', 'guru_halaqoh',
           'musrif', 'Musrif', 'MUSRIF',
-          'wali kelas', 'Wali Kelas', 'wali_kelas', 'walikelas'
-        ]);
+          'wali kelas', 'Wali Kelas', 'wali_kelas', 'walikelas',
+          'guru mapel', 'Guru Mapel', 'guru_mapel',
+          'guru pondok', 'Guru Pondok', 'guru_pondok',
+          'guru kepesantrenan', 'Guru Kepesantrenan', 'guru_kepesantrenan',
+          'guru tahfidz', 'Guru Tahfidz', 'guru_tahfidz'
+        ]) ||
+        (getUserTeacherId() != '' && !(r in ['siswa', 'santri']));
     }
 
     function isGuruRole() {
@@ -242,7 +263,7 @@ service cloud.firestore {
 
     function isUserDocPrivilegedRapor() {
       let u = getUserData();
-      let r = (u.get('role', '') is string) ? u.get('role', '').lower() : '';
+      let r = (u.get('role', '') is string) ? u.get('role', '').lower().trim() : '';
       let rs = (u.get('roles', []) is list) ? u.get('roles', []) : [];
       return u.get('isAdmin', false) == true ||
         u.get('isSuperadmin', false) == true ||
@@ -305,57 +326,91 @@ service cloud.firestore {
       return /databases/$(database)/documents/teacher_assignments/$(activeAssignmentBaseId(ayId, semId, subId, clsId));
     }
 
-    function hasExplicitAssignedTeacher(ayId, semId, subId, clsId) {
+    function hasExplicitAssignedTeacherChecked(ayId, semId, subId, clsId) {
       let ptrPath = activeAssignmentPath(ayId, semId, subId, clsId);
       let legPath = legacyAssignmentPath(ayId, semId, subId, clsId);
+      return (
+        exists(ptrPath) && (
+          get(ptrPath).data.get('isActive', true) == false ||
+          (get(ptrPath).data.get('teacherId', '') is string && get(ptrPath).data.get('teacherId', '').size() > 0) ||
+          (get(ptrPath).data.get('pendingTeacherId', '') is string && get(ptrPath).data.get('pendingTeacherId', '').size() > 0)
+        )
+      ) || (
+        !exists(ptrPath) &&
+        exists(legPath) && (
+          get(legPath).data.get('isActive', true) == false ||
+          (get(legPath).data.get('teacherId', '') is string && get(legPath).data.get('teacherId', '').size() > 0)
+        )
+      );
+    }
+
+    function hasExplicitAssignedTeacher(ayId, semId, subId, clsId) {
       return ayId is string && ayId.size() > 0 &&
         semId is string && semId.size() > 0 &&
         subId is string && subId.size() > 0 &&
-        clsId is string && clsId.size() > 0 && (
-          (
-            exists(ptrPath) && (
-              get(ptrPath).data.get('isActive', true) == false ||
-              (get(ptrPath).data.get('teacherId', '') is string && get(ptrPath).data.get('teacherId', '').size() > 0) ||
-              (get(ptrPath).data.get('pendingTeacherId', '') is string && get(ptrPath).data.get('pendingTeacherId', '').size() > 0)
-            )
-          ) || (
-            !exists(ptrPath) &&
-            exists(legPath) && (
-              get(legPath).data.get('isActive', true) == false ||
-              (get(legPath).data.get('teacherId', '') is string && get(legPath).data.get('teacherId', '').size() > 0)
-            )
-          )
-        );
+        clsId is string && clsId.size() > 0 &&
+        hasExplicitAssignedTeacherChecked(ayId, semId, subId, clsId);
     }
 
-    function isSubjectTeacherAssigned(ayId, semId, subId, clsId) {
+    function isSubjectTeacherAssignedChecked(ayId, semId, subId, clsId) {
       let ptrPath = activeAssignmentPath(ayId, semId, subId, clsId);
       let legPath = legacyAssignmentPath(ayId, semId, subId, clsId);
       let today = currentWibDateString();
+      return (
+        exists(ptrPath) &&
+        get(ptrPath).data.get('isActive', true) != false && (
+          (
+            matchesCurrentAuthTeacher(get(ptrPath).data.get('teacherId', '')) &&
+            isDateWindowActive(get(ptrPath).data.get('effectiveFrom', ''), get(ptrPath).data.get('effectiveUntil', ''), today)
+          ) || (
+            matchesCurrentAuthTeacher(get(ptrPath).data.get('pendingTeacherId', '')) &&
+            isDateWindowActive(get(ptrPath).data.get('pendingEffectiveFrom', ''), get(ptrPath).data.get('pendingEffectiveUntil', ''), today)
+          )
+        )
+      ) || (
+        !exists(ptrPath) &&
+        exists(legPath) &&
+        get(legPath).data.get('isActive', true) != false &&
+        matchesCurrentAuthTeacher(get(legPath).data.get('teacherId', '')) &&
+        isDateWindowActive(get(legPath).data.get('effectiveFrom', ''), get(legPath).data.get('effectiveUntil', ''), today)
+      );
+    }
+
+    function isSubjectTeacherAssigned(ayId, semId, subId, clsId) {
       return isAuthenticated() &&
         ayId is string && ayId.size() > 0 &&
         semId is string && semId.size() > 0 &&
         subId is string && subId.size() > 0 &&
-        clsId is string && clsId.size() > 0 && (
+        clsId is string && clsId.size() > 0 &&
+        isSubjectTeacherAssignedChecked(ayId, semId, subId, clsId);
+    }
+
+    function directAssignmentId(ayId, semId, subId, clsId) {
+      return ayId + '_' + semId + '_' + subId + '_' + clsId;
+    }
+
+    function isSubjectTeacherAssignedDirect(ayId, semId, subId, clsId) {
+      let ptrPath = /databases/$(database)/documents/active_teacher_assignments/$(directAssignmentId(ayId, semId, subId, clsId));
+      let legPath = /databases/$(database)/documents/teacher_assignments/$(directAssignmentId(ayId, semId, subId, clsId));
+      let today = currentWibDateString();
+      return (
+        exists(ptrPath) &&
+        get(ptrPath).data.get('isActive', true) != false && (
           (
-            exists(ptrPath) &&
-            get(ptrPath).data.get('isActive', true) != false && (
-              (
-                matchesCurrentAuthTeacher(get(ptrPath).data.get('teacherId', '')) &&
-                isDateWindowActive(get(ptrPath).data.get('effectiveFrom', ''), get(ptrPath).data.get('effectiveUntil', ''), today)
-              ) || (
-                matchesCurrentAuthTeacher(get(ptrPath).data.get('pendingTeacherId', '')) &&
-                isDateWindowActive(get(ptrPath).data.get('pendingEffectiveFrom', ''), get(ptrPath).data.get('pendingEffectiveUntil', ''), today)
-              )
-            )
+            matchesCurrentAuthTeacher(get(ptrPath).data.get('teacherId', '')) &&
+            isDateWindowActive(get(ptrPath).data.get('effectiveFrom', ''), get(ptrPath).data.get('effectiveUntil', ''), today)
           ) || (
-            !exists(ptrPath) &&
-            exists(legPath) &&
-            get(legPath).data.get('isActive', true) != false &&
-            matchesCurrentAuthTeacher(get(legPath).data.get('teacherId', '')) &&
-            isDateWindowActive(get(legPath).data.get('effectiveFrom', ''), get(legPath).data.get('effectiveUntil', ''), today)
+            matchesCurrentAuthTeacher(get(ptrPath).data.get('pendingTeacherId', '')) &&
+            isDateWindowActive(get(ptrPath).data.get('pendingEffectiveFrom', ''), get(ptrPath).data.get('pendingEffectiveUntil', ''), today)
           )
-        );
+        )
+      ) || (
+        !exists(ptrPath) &&
+        exists(legPath) &&
+        get(legPath).data.get('isActive', true) != false &&
+        matchesCurrentAuthTeacher(get(legPath).data.get('teacherId', '')) &&
+        isDateWindowActive(get(legPath).data.get('effectiveFrom', ''), get(legPath).data.get('effectiveUntil', ''), today)
+      );
     }
 
     // =========================================================================
@@ -1005,53 +1060,50 @@ service cloud.firestore {
       allow get: if isAuthenticated() && (
         resource == null ||
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId) ||
         (
           isGuruRole() && (
             isSubjectTeacherAssigned(
-              resource.data.academicYearId,
-              resource.data.semesterId,
-              resource.data.subjectId,
-              resource.data.classId
+              resource.data.get('academicYearId', ''),
+              resource.data.get('semesterId', ''),
+              resource.data.get('subjectId', ''),
+              resource.data.get('classId', '')
             ) ||
             (
               !hasExplicitAssignedTeacher(
-                resource.data.academicYearId,
-                resource.data.semesterId,
-                resource.data.subjectId,
-                resource.data.classId
+                resource.data.get('academicYearId', ''),
+                resource.data.get('semesterId', ''),
+                resource.data.get('subjectId', ''),
+                resource.data.get('classId', '')
               ) &&
               isTeacherFieldOwner(resource.data)
             )
           )
-        )
+        ) ||
+        isHomeroomOfClass(resource.data.get('classId', ''))
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
         (
+          isGuruRole() &&
+          resource.data.academicYearId is string &&
+          resource.data.academicYearId.size() > 0 &&
+          resource.data.semesterId is string &&
+          resource.data.semesterId.size() > 0 &&
+          resource.data.subjectId is string &&
+          resource.data.subjectId.size() > 0 &&
           resource.data.classId is string &&
-          resource.data.classId.size() > 0 && (
-            isHomeroomOfClass(resource.data.classId) ||
-            (
-              isGuruRole() && (
-                isSubjectTeacherAssigned(
-                  resource.data.academicYearId,
-                  resource.data.semesterId,
-                  resource.data.subjectId,
-                  resource.data.classId
-                ) ||
-                (
-                  !hasExplicitAssignedTeacher(
-                    resource.data.academicYearId,
-                    resource.data.semesterId,
-                    resource.data.subjectId,
-                    resource.data.classId
-                  ) &&
-                  isTeacherFieldOwner(resource.data)
-                )
-              )
-            )
+          resource.data.classId.size() > 0 &&
+          isSubjectTeacherAssignedDirect(
+            resource.data.academicYearId,
+            resource.data.semesterId,
+            resource.data.subjectId,
+            resource.data.classId
           )
+        ) ||
+        (
+          resource.data.classId is string &&
+          resource.data.classId.size() > 0 &&
+          isHomeroomOfClass(resource.data.classId)
         )
       );
       allow create, update: if isAuthenticated() && (
@@ -1094,53 +1146,50 @@ service cloud.firestore {
       allow get: if isAuthenticated() && (
         resource == null ||
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId) ||
         (
           isGuruRole() && (
             isSubjectTeacherAssigned(
-              resource.data.academicYearId,
-              resource.data.semesterId,
-              resource.data.subjectId,
-              resource.data.classId
+              resource.data.get('academicYearId', ''),
+              resource.data.get('semesterId', ''),
+              resource.data.get('subjectId', ''),
+              resource.data.get('classId', '')
             ) ||
             (
               !hasExplicitAssignedTeacher(
-                resource.data.academicYearId,
-                resource.data.semesterId,
-                resource.data.subjectId,
-                resource.data.classId
+                resource.data.get('academicYearId', ''),
+                resource.data.get('semesterId', ''),
+                resource.data.get('subjectId', ''),
+                resource.data.get('classId', '')
               ) &&
               isTeacherFieldOwner(resource.data)
             )
           )
-        )
+        ) ||
+        isHomeroomOfClass(resource.data.get('classId', ''))
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
         (
+          isGuruRole() &&
+          resource.data.academicYearId is string &&
+          resource.data.academicYearId.size() > 0 &&
+          resource.data.semesterId is string &&
+          resource.data.semesterId.size() > 0 &&
+          resource.data.subjectId is string &&
+          resource.data.subjectId.size() > 0 &&
           resource.data.classId is string &&
-          resource.data.classId.size() > 0 && (
-            isHomeroomOfClass(resource.data.classId) ||
-            (
-              isGuruRole() && (
-                isSubjectTeacherAssigned(
-                  resource.data.academicYearId,
-                  resource.data.semesterId,
-                  resource.data.subjectId,
-                  resource.data.classId
-                ) ||
-                (
-                  !hasExplicitAssignedTeacher(
-                    resource.data.academicYearId,
-                    resource.data.semesterId,
-                    resource.data.subjectId,
-                    resource.data.classId
-                  ) &&
-                  isTeacherFieldOwner(resource.data)
-                )
-              )
-            )
+          resource.data.classId.size() > 0 &&
+          isSubjectTeacherAssignedDirect(
+            resource.data.academicYearId,
+            resource.data.semesterId,
+            resource.data.subjectId,
+            resource.data.classId
           )
+        ) ||
+        (
+          resource.data.classId is string &&
+          resource.data.classId.size() > 0 &&
+          isHomeroomOfClass(resource.data.classId)
         )
       );
       allow create, update: if isAuthenticated() && (
@@ -1183,53 +1232,16 @@ service cloud.firestore {
       allow get: if isAuthenticated() && (
         resource == null ||
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId) ||
-        (
-          isGuruRole() && (
-            isSubjectTeacherAssigned(
-              resource.data.academicYearId,
-              resource.data.semesterId,
-              resource.data.subjectId,
-              resource.data.classId
-            ) ||
-            (
-              !hasExplicitAssignedTeacher(
-                resource.data.academicYearId,
-                resource.data.semesterId,
-                resource.data.subjectId,
-                resource.data.classId
-              ) &&
-              isTeacherFieldOwner(resource.data)
-            )
-          )
-        )
+        isGuruRole() ||
+        isHomeroomOfClass(resource.data.get('classId', ''))
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
+        isGuruRole() ||
         (
           resource.data.classId is string &&
-          resource.data.classId.size() > 0 && (
-            isHomeroomOfClass(resource.data.classId) ||
-            (
-              isGuruRole() && (
-                isSubjectTeacherAssigned(
-                  resource.data.academicYearId,
-                  resource.data.semesterId,
-                  resource.data.subjectId,
-                  resource.data.classId
-                ) ||
-                (
-                  !hasExplicitAssignedTeacher(
-                    resource.data.academicYearId,
-                    resource.data.semesterId,
-                    resource.data.subjectId,
-                    resource.data.classId
-                  ) &&
-                  isTeacherFieldOwner(resource.data)
-                )
-              )
-            )
-          )
+          resource.data.classId.size() > 0 &&
+          isHomeroomOfClass(resource.data.classId)
         )
       );
       allow create, update: if isAuthenticated() && (
@@ -1272,7 +1284,7 @@ service cloud.firestore {
       allow get: if isAuthenticated() && (
         resource == null ||
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId) ||
+        isHomeroomOfClass(resource.data.get('classId', '')) ||
         isGuruRole()
       );
       allow list: if isAuthenticated() && (
@@ -1315,14 +1327,14 @@ service cloud.firestore {
       allow get: if isAuthenticated() && (
         resource == null ||
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId)
+        isHomeroomOfClass(resource.data.get('classId', ''))
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
         (
           isGuruRole() &&
-          resource.data.classId is string &&
-          resource.data.classId.size() > 0
+          resource.data.get('classId', '') is string &&
+          resource.data.get('classId', '').size() > 0
         )
       );
       allow create, update: if isAuthenticated() && (
@@ -1340,15 +1352,15 @@ service cloud.firestore {
       allow get: if isAuthenticated() && (
         resource == null ||
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId) ||
+        isHomeroomOfClass(resource.data.get('classId', '')) ||
         isGuruRole()
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
         (
           isGuruRole() &&
-          resource.data.classId is string &&
-          resource.data.classId.size() > 0
+          resource.data.get('classId', '') is string &&
+          resource.data.get('classId', '').size() > 0
         )
       );
       allow create, update: if isAuthenticated() && (
@@ -1366,21 +1378,21 @@ service cloud.firestore {
       allow get: if isAuthenticated() && (
         resource == null ||
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId) ||
+        isHomeroomOfClass(resource.data.get('classId', '')) ||
         isTeacherFieldOwner(resource.data)
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
         (
           isGuruRole() &&
-          resource.data.classId is string &&
-          resource.data.classId.size() > 0
+          resource.data.get('classId', '') is string &&
+          resource.data.get('classId', '').size() > 0
         )
       );
       allow create: if isAuthenticated() && (isPrivilegedRapor() || isGuruRole());
       allow update: if isAuthenticated() && (
         isPrivilegedRapor() ||
-        isHomeroomOfClass(resource.data.classId)
+        isHomeroomOfClass(resource.data.get('classId', ''))
       );
       allow delete: if isAdminOrOperator();
     }
