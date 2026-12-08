@@ -236,25 +236,28 @@ export function calculatePondokAssessmentResult(
   const normUts = validateScore(utsScore, "UTS");
   const normSemester = validateScore(semesterScore, "Semesteran");
 
-  // 1. Hitung Rata-Rata PH (dailyAverage) & kelengkapan PH (> 0 wajib untuk LENGKAP; 0 mentah tetap dipertahankan)
+  // 1. Hitung Rata-Rata PH (dailyAverage) & kelengkapan PH
+  // Aturan: minimal satu nilai PH (> 0) tersedia sehingga rata-ratanya dapat dihitung;
+  // slot kosong/null/"" tidak dihitung sebagai 0 dalam rata-rata, sementara 0 mentah tetap dipertahankan.
   let dailyAverage: number | null = null;
   let dailyComplete = true;
 
   if (scheme.hasDaily && scheme.dailyCount > 0) {
     const validScores: number[] = [];
+    let positiveCount = 0;
     const expectedCount = Math.min(10, Math.max(1, scheme.dailyCount));
 
     for (let i = 0; i < expectedCount; i++) {
       const s = normalizedDaily[i] ?? null;
       if (s !== null) {
         validScores.push(s);
-        if (s <= 0) {
-          dailyComplete = false;
+        if (s > 0) {
+          positiveCount++;
         }
-      } else {
-        dailyComplete = false;
       }
     }
+
+    dailyComplete = positiveCount >= 1;
 
     if (validScores.length > 0) {
       const sum = validScores.reduce((acc, curr) => acc + curr, 0);
@@ -867,6 +870,7 @@ export const eRaporService = {
       tpAverage = Math.round(sum / numericTpScores.length);
     }
 
+    const isTpComplete = numericTpScores.some((s) => s > 0);
     const normUts = normalizeRaporScore(utsScore);
     const normSas = normalizeRaporScore(sasScore);
     const isUtsFilled = normUts !== null;
@@ -898,7 +902,7 @@ export const eRaporService = {
       }
     }
 
-    const status = (isUtsComplete && isSasComplete) ? "LENGKAP" : "BELUM_LENGKAP";
+    const status = (isTpComplete && isUtsComplete && isSasComplete) ? "LENGKAP" : "BELUM_LENGKAP";
 
     return { tpAverage, finalScore, status };
   },
@@ -1537,13 +1541,17 @@ export const eRaporService = {
       return { success: false, message: `Tidak ada siswa aktif terdaftar di kelas ${className}.` };
     }
 
+    const currentSettings = await this.getSettings();
     const uncompletedBreakdown: string[] = [];
 
     for (const [subjId, meta] of Array.from(subjectMap.entries())) {
       if (meta.type === "PONDOK") {
-        const pAss = await this.getPondokAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds);
+        const [pAss, activeScheme] = await Promise.all([
+          this.getPondokAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds),
+          this.getPondokScheme(academicYearId, semesterId, classId, subjId).catch(() => null)
+        ]);
         const pMap = new Map<string, ERaporPondokAssessment>();
-        pAss.forEach((a) => pMap.set(a.studentId, a));
+        pAss.forEach((a) => pMap.set(a.studentId, applyPondokSchemeToAssessment(a, activeScheme)));
 
         let missing = 0;
         studentIds.forEach((sId) => {
@@ -1557,7 +1565,7 @@ export const eRaporService = {
       } else {
         const assessments = await this.getAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds);
         const assessmentMap = new Map<string, ERaporAssessment>();
-        assessments.forEach((a) => assessmentMap.set(a.studentId, a));
+        assessments.forEach((a) => assessmentMap.set(a.studentId, applyUmumSettingsToAssessment(a, currentSettings)));
 
         let missing = 0;
         studentIds.forEach((sId) => {
@@ -1786,6 +1794,7 @@ export const eRaporService = {
       }
     });
 
+    const currentSettings = await this.getSettings();
     const generalCompleteness: ERaporSubjectCompleteness[] = [];
     const pondokCompleteness: ERaporSubjectCompleteness[] = [];
 
@@ -1793,14 +1802,28 @@ export const eRaporService = {
 
     for (const [subjId, meta] of Array.from(subjectsMap.entries())) {
       if (meta.type === "PONDOK") {
-        const pAss = await this.getPondokAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds);
+        const [pAss, activeScheme] = await Promise.all([
+          this.getPondokAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds),
+          this.getPondokScheme(academicYearId, semesterId, classId, subjId).catch(() => null)
+        ]);
         const pMap = new Map<string, ERaporPondokAssessment>();
-        pAss.forEach((a) => pMap.set(a.studentId, a));
+        pAss.forEach((a) => pMap.set(a.studentId, applyPondokSchemeToAssessment(a, activeScheme)));
 
         let completedCount = 0;
+        let phFilled = 0;
+        let utsFilled = 0;
+        let sasFilled = 0;
         students.forEach((st) => {
           const ass = pMap.get(st.id!);
-          if (ass && ass.status === "LENGKAP") completedCount++;
+          if (ass) {
+            if (ass.status === "LENGKAP") completedCount++;
+            const dailyList = Array.isArray(ass.dailyScores) ? ass.dailyScores : [];
+            if (dailyList.some((s) => { const n = normalizeRaporScore(s); return n !== null && n > 0; })) phFilled++;
+            const utsN = normalizeRaporScore(ass.utsScore);
+            if (utsN !== null && utsN > 0) utsFilled++;
+            const semN = normalizeRaporScore(ass.semesterScore);
+            if (semN !== null && semN > 0) sasFilled++;
+          }
         });
 
         const isComplete = students.length > 0 && completedCount === students.length;
@@ -1811,17 +1834,17 @@ export const eRaporService = {
           teacherName: meta.teacherName,
           totalStudents: students.length,
           completedStudents: completedCount,
-          tpFilledCount: completedCount,
+          tpFilledCount: phFilled,
           tpTotalCount: students.length,
-          utsFilledCount: completedCount,
-          sasFilledCount: completedCount,
+          utsFilledCount: utsFilled,
+          sasFilledCount: sasFilled,
           isComplete,
           statusText: isComplete ? "LENGKAP" : "BELUM_LENGKAP"
         });
       } else {
         const assessments = await this.getAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds);
         const assMap = new Map<string, ERaporAssessment>();
-        assessments.forEach((a) => assMap.set(a.studentId, a));
+        assessments.forEach((a) => assMap.set(a.studentId, applyUmumSettingsToAssessment(a, currentSettings)));
 
         let completedCount = 0;
         let tpFilled = 0;
@@ -1833,11 +1856,13 @@ export const eRaporService = {
           const ass = assMap.get(st.id!);
           if (ass) {
             if (ass.status === "LENGKAP") completedCount++;
-            if (ass.utsScore !== null) utsFilled++;
-            if (ass.sasScore !== null) sasFilled++;
+            const utsN = normalizeRaporScore(ass.utsScore);
+            if (utsN !== null && utsN > 0) utsFilled++;
+            const sasN = normalizeRaporScore(ass.sasScore);
+            if (sasN !== null && sasN > 0) sasFilled++;
             if (ass.tpScores) {
               tpTotal += ass.tpScores.length;
-              tpFilled += ass.tpScores.filter((t) => t.score !== null).length;
+              tpFilled += ass.tpScores.filter((t) => normalizeRaporScore(t?.score) !== null).length;
             }
           }
         });
@@ -1891,9 +1916,16 @@ export const eRaporService = {
   }> {
     const schedRef = collection(db, "schedules");
     const q = query(schedRef, where("academicYearId", "==", academicYearId), where("semesterId", "==", semesterId));
-    const [snap, subjSnap] = await Promise.all([
+    const pondokSchemesQ = query(
+      collection(db, COLLECTION_PONDOK_SCHEMES),
+      where("academicYearId", "==", academicYearId),
+      where("semesterId", "==", semesterId)
+    );
+    const [snap, subjSnap, pondokSchemesSnap, currentSettings] = await Promise.all([
       getDocs(q),
-      getDocs(collection(db, "subjects"))
+      getDocs(collection(db, "subjects")),
+      getDocs(pondokSchemesQ).catch(() => null),
+      this.getSettings()
     ]);
 
     const subjectMasterMap = new Map<string, any>();
@@ -1901,7 +1933,17 @@ export const eRaporService = {
       subjectMasterMap.set(d.id, d.data());
     });
 
-    const classSubjectMap = new Map<string, { classId: string; className: string; subjectId: string; subjectName: string; teacherId: string; teacherName: string }>();
+    const pondokSchemeMap = new Map<string, ERaporPondokScheme>();
+    if (pondokSchemesSnap) {
+      pondokSchemesSnap.forEach((d) => {
+        const sc = { id: d.id, ...d.data() } as ERaporPondokScheme;
+        if (sc.classId && sc.subjectId) {
+          pondokSchemeMap.set(`${sc.classId}_${sc.subjectId}`, sc);
+        }
+      });
+    }
+
+    const classSubjectMap = new Map<string, { classId: string; className: string; subjectId: string; subjectName: string; teacherId: string; teacherName: string; type: "UMUM" | "PONDOK" }>();
     const teacherIds = new Set<string>();
     const subjectIds = new Set<string>();
     const classIds = new Set<string>();
@@ -1918,7 +1960,8 @@ export const eRaporService = {
             subjectId: data.subjectId,
             subjectName: masterSubj?.name || data.subjectName || "Mapel",
             teacherId: data.teacherId || "",
-            teacherName: data.teacherName || "Guru"
+            teacherName: data.teacherName || "Guru",
+            type: classifySubjectType(masterSubj)
           });
         }
         if (data.teacherId) teacherIds.add(data.teacherId);
@@ -1950,8 +1993,38 @@ export const eRaporService = {
       const classStudents = studentsByClass.get(item.classId) || [];
       if (classStudents.length === 0) continue;
 
-      const assessments = await this.getAssessmentsForClassSubject(academicYearId, semesterId, item.classId, item.subjectId);
-      const isComplete = assessments.length > 0 && assessments.filter((a) => a.status === "LENGKAP").length === classStudents.length;
+      const activeStudentIds = classStudents.map((s) => s.id!).filter(Boolean);
+      const activeStudentSet = new Set(activeStudentIds);
+
+      let completedStudentsCount = 0;
+      if (item.type === "PONDOK") {
+        const pAss = await this.getPondokAssessmentsForClassSubject(
+          academicYearId,
+          semesterId,
+          item.classId,
+          item.subjectId,
+          activeStudentIds
+        );
+        const scheme = pondokSchemeMap.get(`${item.classId}_${item.subjectId}`) || null;
+        completedStudentsCount = pAss
+          .filter((a) => activeStudentSet.has(a.studentId))
+          .map((a) => applyPondokSchemeToAssessment(a, scheme))
+          .filter((a) => a.status === "LENGKAP").length;
+      } else {
+        const assessments = await this.getAssessmentsForClassSubject(
+          academicYearId,
+          semesterId,
+          item.classId,
+          item.subjectId,
+          activeStudentIds
+        );
+        completedStudentsCount = assessments
+          .filter((a) => activeStudentSet.has(a.studentId))
+          .map((a) => applyUmumSettingsToAssessment(a, currentSettings))
+          .filter((a) => a.status === "LENGKAP").length;
+      }
+
+      const isComplete = completedStudentsCount === classStudents.length;
 
       if (isComplete) {
         completedPairs++;

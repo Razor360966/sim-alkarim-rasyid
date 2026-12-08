@@ -698,7 +698,7 @@ export default function GradeCompletenessMonitoring() {
             </span>
             <p className="text-xs text-slate-600 dark:text-zinc-400">
               {reportKind === "RAPOR_SEMESTER"
-                ? "Mapel Umum dinyatakan lengkap jika UTS > 0 dan SAS > 0 (TP bersifat opsional). Mapel Kepesantrenan memeriksa komponen skema aktif (> 0) & ketercapaian."
+                ? "Mapel Umum & Kepesantrenan dinyatakan lengkap jika minimal 1 nilai PH/TP terisi (> 0) sehingga rata-rata dapat dihitung, serta nilai STS/UTS (> 0) dan SAS/Semesteran (> 0) wajib terisi (khusus Kepesantrenan mengikuti skema aktif & ketercapaian)."
                 : "Memeriksa kelengkapan nilai UTS murni untuk Rapor Bayangan / Rapor Tengah Semester."}
             </p>
           </div>
@@ -1027,7 +1027,7 @@ export default function GradeCompletenessMonitoring() {
                                       key={comp.key}
                                       title={
                                         isOptional
-                                          ? "TP bersifat opsional (tidak menjadi syarat kelengkapan)"
+                                          ? "Komponen tambahan bersifat opsional (minimal 1 nilai PH/TP sudah terpenuhi)"
                                           : undefined
                                       }
                                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${chipTone}`}
@@ -1193,7 +1193,7 @@ export default function GradeCompletenessMonitoring() {
                                       key={comp.key}
                                       title={
                                         isOptional
-                                          ? "TP bersifat opsional (tidak menjadi syarat kelengkapan)"
+                                          ? "Komponen tambahan bersifat opsional (minimal 1 nilai PH/TP sudah terpenuhi)"
                                           : undefined
                                       }
                                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${chipTone}`}

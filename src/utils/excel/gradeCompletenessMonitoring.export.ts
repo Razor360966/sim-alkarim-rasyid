@@ -15,9 +15,11 @@ import {
 
 export type ExcelCompletenessLabel =
   | "Sudah Terisi"
+  | "Belum Terisi (PH/TP)"
   | "Belum Terisi (UTS)"
   | "Belum Terisi (SAS)"
-  | "Belum Terisi (UTS dan SAS)";
+  | "Belum Terisi (UTS dan SAS)"
+  | string;
 
 export interface GradeCompletenessExcelRow {
   no: number;
@@ -55,38 +57,61 @@ export function resolveExportTeacherName(
 }
 
 /**
- * Determines exact Excel "Keterangan" status for a subject from actual UTS & SAS scores.
- * Rules:
- *  - UTS > 0 && SAS > 0 (for all active students in the class) => "Sudah Terisi"
- *  - UTS <= 0/empty && SAS > 0                                => "Belum Terisi (UTS)"
- *  - UTS > 0 && SAS <= 0/empty                                => "Belum Terisi (SAS)"
- *  - Both UTS and SAS <= 0/empty                              => "Belum Terisi (UTS dan SAS)"
- *  - TP scores are ignored for completeness.
+ * Determines exact Excel "Keterangan" status for a subject from canonical completeness details
+ * (PH/TP minimal 1 > 0, UTS > 0, SAS > 0, plus Pondok ketercapaian if applicable).
  */
 export function resolveSubjectExportStatus(
-  studentDetails: Pick<StudentSubjectCompletenessDetail, "utsScore" | "sasScore">[]
+  studentDetails: (Pick<StudentSubjectCompletenessDetail, "utsScore" | "sasScore"> &
+    Partial<Pick<StudentSubjectCompletenessDetail, "status" | "missingComponents" | "tpAverage" | "dailyAverage">>)[]
 ): ExcelCompletenessLabel {
   if (!Array.isArray(studentDetails) || studentDetails.length === 0) {
     return "Belum Terisi (UTS dan SAS)";
   }
 
-  const allUtsFilled = studentDetails.every((d) =>
-    isPositiveNumericScoreFilled(d?.utsScore)
-  );
-  const allSasFilled = studentDetails.every((d) =>
-    isPositiveNumericScoreFilled(d?.sasScore)
-  );
+  const hasMissingArrays = studentDetails.some((d) => Array.isArray(d?.missingComponents));
 
-  if (allUtsFilled && allSasFilled) {
+  if (hasMissingArrays && studentDetails.every((d) => d?.status === "LENGKAP")) {
     return "Sudah Terisi";
   }
-  if (!allUtsFilled && allSasFilled) {
-    return "Belum Terisi (UTS)";
+
+  const missingPhTp = hasMissingArrays
+    ? studentDetails.some((d) =>
+        (d?.missingComponents || []).some((m) => m.startsWith("PH") || m.startsWith("TP"))
+      )
+    : false;
+  const missingUts = hasMissingArrays
+    ? studentDetails.some((d) =>
+        (d?.missingComponents || []).some((m) => m.startsWith("UTS"))
+      )
+    : studentDetails.some((d) => !isPositiveNumericScoreFilled(d?.utsScore));
+  const missingSas = hasMissingArrays
+    ? studentDetails.some((d) =>
+        (d?.missingComponents || []).some((m) => m.startsWith("SAS") || m.startsWith("Semesteran"))
+      )
+    : studentDetails.some((d) => !isPositiveNumericScoreFilled(d?.sasScore));
+
+  const missingLabels: string[] = [];
+  if (missingPhTp) missingLabels.push("PH/TP");
+  if (missingUts) missingLabels.push("UTS");
+  if (missingSas) missingLabels.push("SAS");
+
+  if (missingLabels.length === 0) {
+    if (hasMissingArrays && studentDetails.some((d) => d?.status !== "LENGKAP")) {
+      const missingOther = studentDetails.some((d) =>
+        (d?.missingComponents || []).some((m) => m.toLowerCase().includes("ketercapaian"))
+      );
+      return missingOther ? "Belum Terisi (Ketercapaian)" : "Belum Terisi";
+    }
+    return "Sudah Terisi";
   }
-  if (allUtsFilled && !allSasFilled) {
-    return "Belum Terisi (SAS)";
+
+  if (missingLabels.length === 1) {
+    return `Belum Terisi (${missingLabels[0]})`;
   }
-  return "Belum Terisi (UTS dan SAS)";
+  if (missingLabels.length === 2) {
+    return `Belum Terisi (${missingLabels[0]} dan ${missingLabels[1]})`;
+  }
+  return `Belum Terisi (${missingLabels.slice(0, -1).join(", ")}, dan ${missingLabels[missingLabels.length - 1]})`;
 }
 
 /**
@@ -148,15 +173,15 @@ export function buildMonitoringExcelFilename(params: {
   return `Rekap_Kelengkapan_Nilai_Kelas_${kelasSeg}_${semesterSeg}_${yearSeg}.xlsx`;
 }
 
-const STATUS_CELL_STYLES: Record<
-  ExcelCompletenessLabel,
-  { fill: string; text: string }
-> = {
-  "Sudah Terisi": { fill: "FFC6EFCE", text: "FF006100" },
-  "Belum Terisi (UTS)": { fill: "FFFFF2CC", text: "FF806000" },
-  "Belum Terisi (SAS)": { fill: "FFFFF2CC", text: "FF806000" },
-  "Belum Terisi (UTS dan SAS)": { fill: "FFFFD9D9", text: "FF9C0006" }
-};
+function getStatusCellStyle(label: ExcelCompletenessLabel): { fill: string; text: string } {
+  if (label === "Sudah Terisi") {
+    return { fill: "FFC6EFCE", text: "FF006100" };
+  }
+  if (label === "Belum Terisi (UTS dan SAS)" || label.includes(", dan ")) {
+    return { fill: "FFFFD9D9", text: "FF9C0006" };
+  }
+  return { fill: "FFFFF2CC", text: "FF806000" };
+}
 
 /**
  * Builds an ExcelJS Workbook with strictly 4 table columns:
@@ -297,7 +322,7 @@ export async function buildGradeCompletenessWorkbook(
       row.height = 22;
 
       const rowBg = idx % 2 === 1 ? EXCEL_COLORS.ZEBRA_LIGHT : EXCEL_COLORS.WHITE;
-      const statusPalette = STATUS_CELL_STYLES[item.keterangan];
+      const statusPalette = getStatusCellStyle(item.keterangan);
 
       const cNo = row.getCell(1);
       cNo.value = item.no;

@@ -248,11 +248,13 @@ export interface EvaluatedCellResult {
 
 /**
  * Pure evaluator for e-Rapor Semester — Mata Pelajaran UMUM.
- * Aturan final kelengkapan:
- *  - LENGKAP hanya jika nilai UTS > 0 DAN nilai SAS > 0.
- *  - Nilai 0 / "0" / null / undefined / "" / whitespace = TIDAK LENGKAP.
- *  - Nilai TP bersifat opsional (tetap ditampilkan read-only jika ada,
- *    namun tidak menjadi syarat kelengkapan).
+ * Aturan tunggal kelengkapan:
+ *  - PH/TP: Minimal 1 nilai TP terisi (> 0) sehingga rata-rata TP dapat dihitung.
+ *  - STS / UTS: Wajib terisi (> 0).
+ *  - SAS: Wajib terisi (> 0).
+ *  - Nilai 0 / "0" / null / undefined / "" / whitespace tidak memenuhi syarat kelengkapan,
+ *    namun nilai numerik mentah 0 tetap dipertahankan pada tampilan & perhitungan rata-rata
+ *    sementara slot kosong/null tidak ikut dihitung sebagai 0.
  */
 export function evaluateUmumStudentCompleteness(
   assessment: Partial<ERaporAssessment> | null | undefined,
@@ -262,6 +264,79 @@ export function evaluateUmumStudentCompleteness(
   const components: MonitoringComponentItem[] = [];
   const missingComponents: string[] = [];
   let filledComponents = 0;
+
+  const activeConfiguredTps = (configuredTps || []).filter(
+    (tp) => (tp as any)?.active !== false
+  );
+  const savedTpScores = Array.isArray(assessment?.tpScores) ? assessment!.tpScores : [];
+  let hasAnyTpInput = false;
+  let hasPositiveTp = false;
+  const tpItems: MonitoringComponentItem[] = [];
+  const filledTpNumericValues: number[] = [];
+
+  if (activeConfiguredTps.length > 0) {
+    activeConfiguredTps.forEach((tp, idx) => {
+      const tpCode = tp.code || `TP ${idx + 1}`;
+      const matched = savedTpScores.find(
+        (item) =>
+          (tp.id && item.tpId === tp.id) ||
+          (item.tpCode && tpCode && item.tpCode.trim().toLowerCase() === tpCode.trim().toLowerCase())
+      );
+      const scoreVal = normalizeNumericScore(matched?.score);
+      if (scoreVal !== null) {
+        hasAnyTpInput = true;
+        filledTpNumericValues.push(scoreVal);
+      }
+      const isTpValid = scoreVal !== null && scoreVal > 0;
+      if (isTpValid) {
+        hasPositiveTp = true;
+      }
+      tpItems.push({
+        key: `tp_${tp.id || tpCode || idx}`,
+        label: tpCode,
+        value: scoreVal,
+        isFilled: isTpValid,
+        isRequired: isTpValid
+      });
+    });
+  } else if (savedTpScores.length > 0) {
+    savedTpScores.forEach((item, idx) => {
+      const tpCode = item.tpCode || `TP ${idx + 1}`;
+      const scoreVal = normalizeNumericScore(item.score);
+      if (scoreVal !== null) {
+        hasAnyTpInput = true;
+        filledTpNumericValues.push(scoreVal);
+      }
+      const isTpValid = scoreVal !== null && scoreVal > 0;
+      if (isTpValid) {
+        hasPositiveTp = true;
+      }
+      tpItems.push({
+        key: `tp_${item.tpId || tpCode || idx}`,
+        label: tpCode,
+        value: scoreVal,
+        isFilled: isTpValid,
+        isRequired: isTpValid
+      });
+    });
+  } else {
+    tpItems.push({
+      key: "tp_ph",
+      label: "PH/TP",
+      value: null,
+      isFilled: false,
+      isRequired: true
+    });
+  }
+
+  if (hasPositiveTp) {
+    filledComponents++;
+  } else {
+    missingComponents.push(hasAnyTpInput ? "PH/TP (= 0)" : "PH/TP");
+    tpItems.forEach((item) => {
+      item.isRequired = true;
+    });
+  }
 
   const utsVal = normalizeNumericScore(assessment?.utsScore);
   const isUtsValid = isPositiveNumericScoreFilled(assessment?.utsScore);
@@ -293,56 +368,13 @@ export function evaluateUmumStudentCompleteness(
     isRequired: true
   });
 
-  const activeConfiguredTps = (configuredTps || []).filter(
-    (tp) => (tp as any)?.active !== false
-  );
-  const savedTpScores = Array.isArray(assessment?.tpScores) ? assessment!.tpScores : [];
-  let hasAnyTpInput = false;
+  components.push(...tpItems);
 
-  if (activeConfiguredTps.length > 0) {
-    activeConfiguredTps.forEach((tp, idx) => {
-      const tpCode = tp.code || `TP ${idx + 1}`;
-      const matched = savedTpScores.find(
-        (item) =>
-          (tp.id && item.tpId === tp.id) ||
-          (item.tpCode && tpCode && item.tpCode.trim().toLowerCase() === tpCode.trim().toLowerCase())
-      );
-      const scoreVal = normalizeNumericScore(matched?.score);
-      const isTpFilled = scoreVal !== null;
-      if (isTpFilled) {
-        hasAnyTpInput = true;
-      }
-      components.push({
-        key: `tp_${tp.id || tpCode || idx}`,
-        label: tpCode,
-        value: scoreVal,
-        isFilled: isTpFilled,
-        isRequired: false
-      });
-    });
-  } else if (savedTpScores.length > 0) {
-    savedTpScores.forEach((item, idx) => {
-      const tpCode = item.tpCode || `TP ${idx + 1}`;
-      const scoreVal = normalizeNumericScore(item.score);
-      const isTpFilled = scoreVal !== null;
-      if (isTpFilled) {
-        hasAnyTpInput = true;
-      }
-      components.push({
-        key: `tp_${item.tpId || tpCode || idx}`,
-        label: tpCode,
-        value: scoreVal,
-        isFilled: isTpFilled,
-        isRequired: false
-      });
-    });
-  }
-
-  const totalRequiredComponents = 2;
+  const totalRequiredComponents = 3; // PH/TP (min 1) + UTS + SAS
   const hasAnyRawScoreInput = utsVal !== null || sasVal !== null || hasAnyTpInput;
 
   let status: GradeMonitoringStatus;
-  if (isUtsValid && isSasValid) {
+  if (hasPositiveTp && isUtsValid && isSasValid) {
     status = "LENGKAP";
   } else if (!hasAnyRawScoreInput) {
     status = "BELUM_DIINPUT";
@@ -350,9 +382,16 @@ export function evaluateUmumStudentCompleteness(
     status = "BELUM_LENGKAP";
   }
 
-  const recalcUmum =
-    assessment && settings
-      ? applyUmumSettingsToAssessment(assessment as ERaporAssessment, settings)
+  const effectiveSettings = settings || DEFAULT_RAPOR_SETTINGS;
+  const recalcUmum = assessment
+    ? applyUmumSettingsToAssessment(assessment as ERaporAssessment, effectiveSettings)
+    : null;
+
+  const fallbackTpAvg =
+    filledTpNumericValues.length > 0
+      ? Math.round(
+          filledTpNumericValues.reduce((acc, v) => acc + v, 0) / filledTpNumericValues.length
+        )
       : null;
 
   return {
@@ -364,7 +403,7 @@ export function evaluateUmumStudentCompleteness(
     finalScore: normalizeNumericScore(recalcUmum ? recalcUmum.finalScore : assessment?.finalScore),
     utsScore: utsVal,
     sasScore: sasVal,
-    tpAverage: normalizeNumericScore(recalcUmum ? recalcUmum.tpAverage : assessment?.tpAverage),
+    tpAverage: normalizeNumericScore(recalcUmum ? recalcUmum.tpAverage : fallbackTpAvg),
     dailyAverage: null,
     ketercapaian: assessment?.description || "",
     updatedAt: assessment?.updatedAt,
@@ -375,8 +414,10 @@ export function evaluateUmumStudentCompleteness(
 /**
  * Pure evaluator for e-Rapor Semester — Mata Pelajaran KEPESANTRENAN (Pondok).
  * Uses configured ERaporPondokScheme (or assessment.schemeSnapshot) active components + ketercapaian.
- * Numeric components require value > 0 (0 is flagged as incomplete).
- * Falls back cleanly for legacy assessments without scheme.
+ * Aturan PH/Harian:
+ *  - Minimal 1 nilai PH (> 0) terisi sehingga rata-ratanya dapat dihitung -> komponen PH terpenuhi.
+ *  - Slot PH kosong lainnya tetap ditampilkan namun opsional bila minimal 1 PH sudah terisi.
+ *  - UTS (jika aktif) dan Semesteran/SAS (jika aktif) wajib terisi (> 0).
  */
 export function evaluatePondokStudentCompleteness(
   assessment: Partial<ERaporPondokAssessment> | null | undefined,
@@ -386,6 +427,7 @@ export function evaluatePondokStudentCompleteness(
   const components: MonitoringComponentItem[] = [];
   const missingComponents: string[] = [];
   let filledComponents = 0;
+  let totalRequiredComponents = 0;
   let hasAnyRawInput = false;
 
   const hasActiveScheme = Boolean(
@@ -401,30 +443,48 @@ export function evaluatePondokStudentCompleteness(
         : [];
       const dailyScores = Array.isArray(assessment?.dailyScores) ? assessment!.dailyScores : [];
 
+      let hasAnyDailyInput = false;
+      let hasPositiveDaily = false;
+      const phItems: MonitoringComponentItem[] = [];
+
       for (let i = 0; i < count; i++) {
         const label = labels[i] || `PH ${i + 1}`;
         const val = normalizeNumericScore(dailyScores[i]);
-        if (val !== null) hasAnyRawInput = true;
+        if (val !== null) {
+          hasAnyRawInput = true;
+          hasAnyDailyInput = true;
+        }
         const isFilled = val !== null && val > 0;
         if (isFilled) {
-          filledComponents++;
-        } else {
-          missingComponents.push(val !== null && val <= 0 ? `${label} (= 0)` : label);
+          hasPositiveDaily = true;
         }
-        components.push({
+        phItems.push({
           key: `ph_${i + 1}`,
           label,
           value: val,
           isFilled,
-          isRequired: true
+          isRequired: isFilled
         });
       }
+
+      totalRequiredComponents += 1;
+      if (hasPositiveDaily) {
+        filledComponents++;
+      } else {
+        missingComponents.push(hasAnyDailyInput ? "PH (= 0)" : "PH");
+        phItems.forEach((item) => {
+          item.isRequired = true;
+        });
+      }
+
+      components.push(...phItems);
     }
 
     if (effectiveScheme.hasUts) {
       const utsVal = normalizeNumericScore(assessment?.utsScore);
       if (utsVal !== null) hasAnyRawInput = true;
       const isFilled = utsVal !== null && utsVal > 0;
+      totalRequiredComponents += 1;
       if (isFilled) {
         filledComponents++;
       } else {
@@ -443,6 +503,7 @@ export function evaluatePondokStudentCompleteness(
       const semVal = normalizeNumericScore(assessment?.semesterScore);
       if (semVal !== null) hasAnyRawInput = true;
       const isFilled = semVal !== null && semVal > 0;
+      totalRequiredComponents += 1;
       if (isFilled) {
         filledComponents++;
       } else {
@@ -458,6 +519,7 @@ export function evaluatePondokStudentCompleteness(
     }
 
     const ketercapaianFilled = isNonEmptyText(assessment?.ketercapaian);
+    totalRequiredComponents += 1;
     if (ketercapaianFilled) {
       hasAnyRawInput = true;
       filledComponents++;
@@ -477,6 +539,7 @@ export function evaluatePondokStudentCompleteness(
     const scoreVal = normalizeNumericScore(rawScore);
     if (scoreVal !== null) hasAnyRawInput = true;
     const isScoreFilled = scoreVal !== null && scoreVal > 0;
+    totalRequiredComponents += 1;
     if (isScoreFilled) {
       filledComponents++;
     } else {
@@ -491,6 +554,7 @@ export function evaluatePondokStudentCompleteness(
     });
 
     const ketercapaianFilled = isNonEmptyText(assessment?.ketercapaian);
+    totalRequiredComponents += 1;
     if (ketercapaianFilled) {
       hasAnyRawInput = true;
       filledComponents++;
@@ -506,7 +570,6 @@ export function evaluatePondokStudentCompleteness(
     });
   }
 
-  const totalRequiredComponents = components.length;
   let status: GradeMonitoringStatus;
   if (totalRequiredComponents > 0 && filledComponents >= totalRequiredComponents) {
     status = "LENGKAP";
