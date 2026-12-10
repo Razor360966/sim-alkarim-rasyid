@@ -18,6 +18,72 @@ const PRIVILEGED_RAPOR_ROLES = [
   "ketua_yayasan"
 ];
 
+const NON_PRIVILEGED_EXACT_ROLES = [
+  "guru",
+  "guru halaqoh",
+  "guru_halaqoh",
+  "musrif",
+  "wali kelas",
+  "wali_kelas",
+  "walikelas"
+];
+
+export const HOMEROOM_EXCLUSIVE_MENU_PATHS: readonly string[] = [
+  "/e-rapor/student-biodata",
+  "/e-rapor/wali-kelas",
+  "/e-rapor/monitoring-nilai",
+  "/rapor-tengah-semester"
+];
+
+export const PRIVILEGED_RAPOR_MENU_PATHS: readonly string[] = [
+  "/e-rapor/dashboard",
+  "/e-rapor/settings"
+];
+
+export interface SidebarMenuItemBase {
+  name: string;
+  path: string;
+  roles: string[];
+  group?: string;
+}
+
+/**
+ * Normalizes a single workspace role name into canonical sidebar menu role keys.
+ */
+export function getMappedMenuRoles(activeRoleVal: string | null | undefined): string[] {
+  const role = (activeRoleVal || "").toLowerCase().trim();
+  if (!role) return [];
+  if (
+    role === "wakakur" ||
+    role === "waka kurikulum" ||
+    role === "waka_kurikulum" ||
+    role === "wakakurikulum" ||
+    role === "kurikulum" ||
+    role === "wakasis" ||
+    role === "wakasarpras" ||
+    role === "wakil kepala sekolah" ||
+    role === "wakil_kepala_sekolah"
+  ) {
+    return ["wakil kepala sekolah"];
+  }
+  if (role === "kepala_sekolah" || role === "kepala sekolah") {
+    return ["kepala sekolah", "pimpinan"];
+  }
+  if (role === "ketua_yayasan" || role === "ketua yayasan") {
+    return ["ketua yayasan", "pimpinan"];
+  }
+  if (role === "tata_usaha" || role === "tata usaha") {
+    return ["tata usaha", "operator"];
+  }
+  if (role === "guru_halaqoh" || role === "guru halaqoh") {
+    return ["guru halaqoh"];
+  }
+  if (role === "wali kelas" || role === "wali_kelas" || role === "walikelas") {
+    return ["guru"];
+  }
+  return [role];
+}
+
 /**
  * Returns the effective active role of the user (preferring switched workspace role).
  */
@@ -43,10 +109,169 @@ export function isPrivilegedRaporRole(
   if (!user) return false;
   const effectiveRole = getEffectiveRaporRole(user, activeRole);
   if (!effectiveRole) return false;
-  if (effectiveRole === "guru" || effectiveRole === "guru halaqoh" || effectiveRole === "guru_halaqoh" || effectiveRole === "musrif") {
+  if (NON_PRIVILEGED_EXACT_ROLES.includes(effectiveRole)) {
     return false;
   }
   return PRIVILEGED_RAPOR_ROLES.some((r) => effectiveRole.includes(r));
+}
+
+/**
+ * Unified homeroom route/menu access check shared by HomeroomRouteGuard and MainLayout.
+ * Allows either privileged academic roles OR any legitimate homeroom teacher
+ * (even when currently viewing a Musrif / Guru Halaqoh workspace).
+ */
+export function canAccessHomeroomRapor(
+  user: UserProfile | null | undefined,
+  activeRole: string | null | undefined,
+  isHomeroomTeacher: boolean
+): boolean {
+  if (!user) return false;
+  if (isPrivilegedRaporRole(user, activeRole)) return true;
+  return Boolean(isHomeroomTeacher);
+}
+
+export function resolveAllowedSidebarMenuItems<T extends SidebarMenuItemBase>(params: {
+  menuItems: T[];
+  user: UserProfile | null | undefined;
+  activeRole?: string | null;
+  isHomeroomTeacher: boolean;
+  isAssignedPetugas: boolean;
+  kepalaSekolahMenuItems: T[];
+  ketuaYayasanMenuItems: T[];
+  musrifMenuItems: T[];
+  guruHalaqohMenuItems: T[];
+}): T[] {
+  const {
+    menuItems,
+    user,
+    activeRole,
+    isHomeroomTeacher,
+    isAssignedPetugas,
+    kepalaSekolahMenuItems,
+    ketuaYayasanMenuItems,
+    musrifMenuItems,
+    guruHalaqohMenuItems
+  } = params;
+
+  if (!user) return [];
+
+  const effectiveRoleRaw = activeRole || user.role || (user.roles && user.roles[0]) || "";
+  const activeMappedRoles = getMappedMenuRoles(effectiveRoleRaw);
+  const isPrivilegedRapor = isPrivilegedRaporRole(user, activeRole);
+  const canSeeHomeroomMenus = canAccessHomeroomRapor(user, activeRole, isHomeroomTeacher);
+
+  if (activeMappedRoles.includes("kepala sekolah")) {
+    return kepalaSekolahMenuItems;
+  }
+
+  if (activeMappedRoles.includes("ketua yayasan")) {
+    return ketuaYayasanMenuItems;
+  }
+
+  const homeroomExclusiveItems = menuItems.filter((item) =>
+    HOMEROOM_EXCLUSIVE_MENU_PATHS.includes(item.path)
+  );
+
+  const appendHomeroomMenusIfEligible = (workspaceItems: T[]): T[] => {
+    if (!isHomeroomTeacher) return workspaceItems;
+    const existingPaths = new Set(workspaceItems.map((i) => i.path));
+    const additions = homeroomExclusiveItems.filter((item) => !existingPaths.has(item.path));
+    if (additions.length === 0) return workspaceItems;
+
+    const accountIdx = workspaceItems.findIndex((i) => i.group === "Akun Saya");
+    if (accountIdx === -1) {
+      return [...workspaceItems, ...additions];
+    }
+    return [
+      ...workspaceItems.slice(0, accountIdx),
+      ...additions,
+      ...workspaceItems.slice(accountIdx)
+    ];
+  };
+
+  if (activeMappedRoles.includes("musrif")) {
+    return appendHomeroomMenusIfEligible(musrifMenuItems);
+  }
+
+  if (activeMappedRoles.includes("guru halaqoh")) {
+    return appendHomeroomMenusIfEligible(guruHalaqohMenuItems);
+  }
+
+  return menuItems.filter((item) => {
+    if (item.path === "/leaves") {
+      const isDirectAdmin =
+        activeMappedRoles.includes("admin") || activeMappedRoles.includes("operator");
+      const effLower = effectiveRoleRaw.toLowerCase();
+      const isWakakur =
+        effLower.includes("wakakur") ||
+        effLower.includes("kurikulum") ||
+        (user.roles || []).some((r) => {
+          const rl = (r || "").toLowerCase();
+          return rl.includes("wakakur") || rl.includes("kurikulum");
+        });
+      return isDirectAdmin || isWakakur;
+    }
+
+    if (item.path === "/inventaris-santri") {
+      const isAdminUser =
+        activeMappedRoles.includes("admin") || activeMappedRoles.includes("operator");
+      return isAdminUser || isAssignedPetugas;
+    }
+
+    if (PRIVILEGED_RAPOR_MENU_PATHS.includes(item.path)) {
+      return isPrivilegedRapor;
+    }
+
+    if (HOMEROOM_EXCLUSIVE_MENU_PATHS.includes(item.path)) {
+      return canSeeHomeroomMenus && (isPrivilegedRapor || item.roles.some((r) => activeMappedRoles.includes(r)) || isHomeroomTeacher);
+    }
+
+    return item.roles.some((r) => activeMappedRoles.includes(r));
+  });
+}
+
+export function isWakasisManagerRole(
+  user: UserProfile | null | undefined,
+  activeRole?: string | null
+): boolean {
+  if (!user) return false;
+  const effectiveRole = getEffectiveRaporRole(user, activeRole);
+  if (!effectiveRole) return false;
+  if (NON_PRIVILEGED_EXACT_ROLES.includes(effectiveRole)) {
+    return false;
+  }
+  return (
+    effectiveRole.includes("admin") ||
+    effectiveRole.includes("operator") ||
+    effectiveRole.includes("wakasis") ||
+    effectiveRole.includes("kesiswaan") ||
+    effectiveRole.includes("wakil kepala sekolah") ||
+    effectiveRole.includes("wakil_kepala_sekolah") ||
+    effectiveRole.includes("kepala sekolah") ||
+    effectiveRole.includes("kepala_sekolah") ||
+    effectiveRole.includes("pimpinan")
+  );
+}
+
+export function isMusrifDevelopmentWriterRole(
+  user: UserProfile | null | undefined,
+  activeRole?: string | null
+): boolean {
+  if (!user) return false;
+  const effectiveRole = getEffectiveRaporRole(user, activeRole);
+  const allRoles = [effectiveRole, ...(user.roles || []).map((r) => (r || "").toLowerCase().trim())];
+  if (effectiveRole === "musrif") return true;
+  if (effectiveRole.includes("admin") || effectiveRole.includes("operator")) return true;
+  return !activeRole && allRoles.includes("musrif");
+}
+
+export function isMusrifDevelopmentViewerRole(
+  user: UserProfile | null | undefined,
+  activeRole?: string | null
+): boolean {
+  if (!user) return false;
+  if (isMusrifDevelopmentWriterRole(user, activeRole)) return true;
+  return isPrivilegedRaporRole(user, activeRole) || isWakasisManagerRole(user, activeRole);
 }
 
 export interface ScopedClassResult {

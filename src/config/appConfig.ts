@@ -39,6 +39,12 @@ export interface AppConfig {
   principalSignatureUrl?: string;
   headmasterName?: string;
   headmasterSignatureUrl?: string;
+
+  // Identitas Pimpinan Pondok (Rapor Pondok)
+  pimpinanPondokName?: string;
+  pimpinanPondokTitle?: string;
+  pimpinanPondokNipNiy?: string;
+  pimpinanPondokSignatureUrl?: string;
 }
 
 export const APP_CONFIG: AppConfig = {

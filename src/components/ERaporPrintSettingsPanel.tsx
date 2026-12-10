@@ -75,20 +75,30 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
           generalReportHeader: config.generalReportHeader,
           pesantrenReportHeader: config.pesantrenReportHeader,
           headmasterName: config.headmasterName,
-          headmasterSignatureUrl: config.headmasterSignatureUrl
+          headmasterSignatureUrl: config.headmasterSignatureUrl,
+          pimpinanPondokName: config.pimpinanPondokName || "",
+          pimpinanPondokTitle: config.pimpinanPondokTitle || "Pimpinan Pondok",
+          pimpinanPondokNipNiy: config.pimpinanPondokNipNiy || "",
+          pimpinanPondokSignatureUrl: config.pimpinanPondokSignatureUrl || ""
         },
         user?.name || "Admin"
       );
 
       // Also sync school identity SSOT
-      if (config.headmasterName) {
-        await updateIdentity({
-          principalName: config.headmasterName,
-          headmasterName: config.headmasterName,
-          principalSignatureUrl: config.headmasterSignatureUrl,
-          headmasterSignatureUrl: config.headmasterSignatureUrl
-        }).catch((e) => console.warn("Failed syncing identity context:", e));
-      }
+      await updateIdentity({
+        ...(config.headmasterName
+          ? {
+              principalName: config.headmasterName,
+              headmasterName: config.headmasterName,
+              principalSignatureUrl: config.headmasterSignatureUrl,
+              headmasterSignatureUrl: config.headmasterSignatureUrl
+            }
+          : {}),
+        pimpinanPondokName: config.pimpinanPondokName || "",
+        pimpinanPondokTitle: config.pimpinanPondokTitle || "Pimpinan Pondok",
+        pimpinanPondokNipNiy: config.pimpinanPondokNipNiy || "",
+        pimpinanPondokSignatureUrl: config.pimpinanPondokSignatureUrl || ""
+      }).catch((e) => console.warn("Failed syncing identity context:", e));
 
       toast("Pengaturan Cetak e-Rapor berhasil disimpan!", "success");
     } catch (err) {
@@ -120,7 +130,7 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
         ...prev,
         headmasterSignatureUrl: dataUrl
       }));
-      toast("Tanda tangan berhasil diunggah!", "success");
+      toast("Tanda tangan Kepala Sekolah berhasil diunggah!", "success");
     };
     reader.readAsDataURL(file);
   };
@@ -130,7 +140,41 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
       ...prev,
       headmasterSignatureUrl: ""
     }));
-    toast("Tanda tangan telah dihapus.", "info");
+    toast("Tanda tangan Kepala Sekolah telah dihapus.", "info");
+  };
+
+  const handlePimpinanSignatureUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!file.type.match(/image\/(png|jpeg|jpg)/i)) {
+      toast("Format file harus PNG, JPG, atau JPEG.", "error");
+      return;
+    }
+
+    if (file.size > 2 * 1024 * 1024) {
+      toast("Ukuran file maksimal 2MB.", "error");
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const dataUrl = event.target?.result as string;
+      setConfig((prev) => ({
+        ...prev,
+        pimpinanPondokSignatureUrl: dataUrl
+      }));
+      toast("Tanda tangan Pimpinan Pondok berhasil diunggah!", "success");
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRemovePimpinanSignature = () => {
+    setConfig((prev) => ({
+      ...prev,
+      pimpinanPondokSignatureUrl: ""
+    }));
+    toast("Tanda tangan Pimpinan Pondok telah dihapus.", "info");
   };
 
   const activeSemesterObj = semesters.find((s) => s.id === selectedSemesterId);
@@ -735,20 +779,142 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
           </div>
         </div>
 
-        {/* Master Semester Active Selection */}
+        {/* Pimpinan Pondok Identity & Signature Upload (Rapor Pondok) */}
         <div className="bg-white dark:bg-zinc-900 rounded-2xl p-6 border border-slate-200 dark:border-zinc-800 shadow-sm space-y-4">
           <div className="flex items-center gap-2 border-b border-slate-100 dark:border-zinc-800 pb-3">
-            <Calendar className="w-5 h-5 text-indigo-600" />
+            <User className="w-5 h-5 text-amber-600" />
             <div>
               <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100">
-                4. Master Semester e-Rapor
+                4. Identitas & Tanda Tangan Pimpinan Pondok (Rapor Pondok)
               </h3>
               <p className="text-[11px] text-slate-500">
-                Semester diambil secara dinamis dari master data <code className="font-mono text-indigo-600">semesters</code>.
+                Ditampilkan sebagai penandatangan pengesahan pada Rapor Pondok tanpa menghapus tanda tangan Kepala Sekolah.
               </p>
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
+                Nama Lengkap & Gelar Pimpinan Pondok
+              </label>
+              <input
+                type="text"
+                value={config.pimpinanPondokName || ""}
+                onChange={(e) => setConfig({ ...config, pimpinanPondokName: e.target.value })}
+                className="w-full p-2.5 text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-bold text-slate-800 dark:text-zinc-100"
+                placeholder="Misal: K.H. Ahmad Fauzan, Lc., M.A."
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
+                Label Jabatan
+              </label>
+              <input
+                type="text"
+                value={config.pimpinanPondokTitle || "Pimpinan Pondok"}
+                onChange={(e) => setConfig({ ...config, pimpinanPondokTitle: e.target.value })}
+                className="w-full p-2.5 text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-medium text-slate-800 dark:text-zinc-100"
+                placeholder="Pimpinan Pondok"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
+              NIY / NIP Pimpinan Pondok (Opsional)
+            </label>
+            <input
+              type="text"
+              value={config.pimpinanPondokNipNiy || ""}
+              onChange={(e) => setConfig({ ...config, pimpinanPondokNipNiy: e.target.value })}
+              className="w-full p-2.5 text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-medium text-slate-800 dark:text-zinc-100"
+              placeholder="Misal: NIY. 198501012010011001"
+            />
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
+              File Tanda Tangan Digital Pimpinan Pondok
+            </label>
+
+            {config.pimpinanPondokSignatureUrl ? (
+              <div className="p-4 bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-20 h-16 bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 rounded-lg p-1 flex items-center justify-center overflow-hidden shadow-inner">
+                    <img
+                      src={config.pimpinanPondokSignatureUrl}
+                      alt="Tanda Tangan Pimpinan Pondok"
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  </div>
+                  <div>
+                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 block">
+                      Tanda Tangan Tersedia
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      Background transparan (PNG direkomendasikan)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label className="px-3 py-1.5 text-xs font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 rounded-lg hover:bg-amber-100 cursor-pointer transition-all">
+                    Ganti
+                    <input
+                      type="file"
+                      accept="image/png, image/jpeg, image/jpg"
+                      onChange={handlePimpinanSignatureUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleRemovePimpinanSignature}
+                    className="p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-all"
+                    title="Hapus Tanda Tangan Pimpinan Pondok"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <label className="border-2 border-dashed border-slate-300 dark:border-zinc-700 hover:border-amber-500 dark:hover:border-amber-400 bg-slate-50 dark:bg-zinc-800/50 hover:bg-amber-50/30 rounded-xl p-5 text-center block cursor-pointer transition-all">
+                <Upload className="w-5 h-5 text-amber-600 mx-auto mb-1.5" />
+                <span className="text-xs font-bold text-slate-700 dark:text-zinc-200 block">
+                  Unggah Tanda Tangan Pimpinan Pondok (PNG/JPG)
+                </span>
+                <span className="text-[10px] text-slate-400 block mt-0.5">
+                  Opsional: tampil otomatis pada lembar pengesahan Rapor Pondok.
+                </span>
+                <input
+                  type="file"
+                  accept="image/png, image/jpeg, image/jpg"
+                  onChange={handlePimpinanSignatureUpload}
+                  className="hidden"
+                />
+              </label>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* SECTION 5: MASTER SEMESTER E-RAPOR */}
+      <div className="bg-white dark:bg-zinc-900 rounded-2xl p-6 border border-slate-200 dark:border-zinc-800 shadow-sm space-y-4">
+        <div className="flex items-center gap-2 border-b border-slate-100 dark:border-zinc-800 pb-3">
+          <Calendar className="w-5 h-5 text-indigo-600" />
+          <div>
+            <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100">
+              5. Master Semester e-Rapor
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Semester diambil secara dinamis dari master data <code className="font-mono text-indigo-600">semesters</code>.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
           <div>
             <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
               Semester Aktif / Default Cetak
@@ -776,10 +942,10 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
           <div className="p-3.5 bg-slate-50 dark:bg-zinc-800/80 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs text-slate-600 dark:text-zinc-300 space-y-1">
             <p className="font-bold flex items-center gap-1.5 text-slate-800 dark:text-zinc-100">
               <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-              Catatan Integrasi Master Data:
+              Catatan Integrasi Dokumen Rapor:
             </p>
             <p className="text-[11px] leading-relaxed">
-              Mata pelajaran Rapor Umum dan Rapor Kepesantrenan diambil langsung dari master data <code className="font-mono">subjects</code> berdasarkan pengelompokan group mapel.
+              Rapor Sekolah dan Rapor Pondok kini dicetak terpisah. Rapor Sekolah menampilkan mapel umum, ekstrakurikuler tervalidasi, catatan wali kelas, dan catatan orang tua. Rapor Pondok menampilkan mapel kepesantrenan, perkembangan santri dari Musrif, serta tanda tangan Kepala Sekolah dan Pimpinan Pondok.
             </p>
           </div>
         </div>
@@ -842,11 +1008,39 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
                 className="VII-A"
                 homeroomTeacherName="Ustadz Ahmad Rasyid, S.Pd."
                 identity={identity}
-                academicYear="2024/2025"
+                academicYear="2026/2027"
                 semester={activeSemesterObj?.name || "Semester Ganjil"}
                 umumSubjects={mockUmumSubjects}
                 pondokSubjects={mockPondokSubjects}
                 extracurriculars={mockExtracurriculars as any}
+                homeroomNote={{
+                  academicYearId: "ay-1",
+                  semesterId: "sem-1",
+                  classId: "VII-A",
+                  studentId: "sample-student-1",
+                  studentName: mockStudent.name,
+                  note: "Contoh tampilan catatan wali kelas yang diisi per santri."
+                }}
+                musrifDevelopment={{
+                  academicYearId: "ay-1",
+                  semesterId: "sem-1",
+                  classId: "VII-A",
+                  studentId: "sample-student-1",
+                  studentName: mockStudent.name,
+                  quranProgress: {
+                    tahfidzAchievement: "Juz 30 (An-Naba - An-Nas)",
+                    tilawahLevel: "Tartil & Tajwid Dasar",
+                    description: "Contoh deskripsi kemajuan Al-Qur'an yang diisi oleh Musrif."
+                  },
+                  dailyWorship: {
+                    description: "Contoh deskripsi ibadah harian santri selama di asrama."
+                  },
+                  characterAndAttitude: {
+                    description: "Contoh deskripsi adab, kemandirian, dan sikap santri."
+                  },
+                  completenessStatus: "LENGKAP",
+                  filledAspectCount: 3
+                }}
                 verification={{
                   academicYearId: "ay-1",
                   semesterId: "sem-1",

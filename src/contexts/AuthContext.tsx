@@ -9,6 +9,39 @@ import { Loader2 } from "lucide-react";
 import { useToast } from "./ToastContext";
 import { APP_CONFIG } from "../config/appConfig";
 
+const findActiveTeacherDataByEmail = async (email: string): Promise<any | null> => {
+  const trimmedEmail = (email || "").trim();
+  const lowerEmail = trimmedEmail.toLowerCase();
+  if (!lowerEmail) return null;
+
+  const teachersRef = collection(db, "teachers");
+  const qExact = query(teachersRef, where("email", "==", trimmedEmail), where("isDeleted", "==", false));
+  const exactSnap = await getDocs(qExact);
+  if (!exactSnap.empty) {
+    return exactSnap.docs[0].data();
+  }
+
+  if (lowerEmail !== trimmedEmail) {
+    const qLower = query(teachersRef, where("email", "==", lowerEmail), where("isDeleted", "==", false));
+    const lowerSnap = await getDocs(qLower);
+    if (!lowerSnap.empty) {
+      return lowerSnap.docs[0].data();
+    }
+  }
+
+  const allSnap = await getDocs(teachersRef);
+  for (const docSnap of allSnap.docs) {
+    const d = docSnap.data();
+    if (d.isDeleted === true) continue;
+    const tEmail = typeof d.email === "string" ? d.email.trim().toLowerCase() : "";
+    if (tEmail && tEmail === lowerEmail) {
+      return d;
+    }
+  }
+
+  return null;
+};
+
 // Helper function to fetch teacher name with academic titles (frontTitle and backTitle)
 const fetchTeacherFullName = async (teacherId?: string | null, email?: string | null, fallbackName?: string): Promise<string> => {
   try {
@@ -27,11 +60,8 @@ const fetchTeacherFullName = async (teacherId?: string | null, email?: string | 
     }
     
     if (email) {
-      const teachersRef = collection(db, "teachers");
-      const q = query(teachersRef, where("email", "==", email), where("isDeleted", "==", false));
-      const querySnapshot = await getDocs(q);
-      if (!querySnapshot.empty) {
-        const data = querySnapshot.docs[0].data();
+      const data = await findActiveTeacherDataByEmail(email);
+      if (data) {
         const front = data.frontTitle ? data.frontTitle.trim() + " " : "";
         const back = data.backTitle ? ", " + data.backTitle.trim() : "";
         const name = data.name || "";
@@ -63,12 +93,7 @@ const buildProfile = async (dbUser: any): Promise<UserProfile> => {
     }
     
     if (!teacherData && dbUser.email) {
-      const teachersRef = collection(db, "teachers");
-      const q = query(teachersRef, where("email", "==", dbUser.email), where("isDeleted", "==", false));
-      const querySnapshot = await getDocs(q);
-      if (!querySnapshot.empty) {
-        teacherData = querySnapshot.docs[0].data();
-      }
+      teacherData = await findActiveTeacherDataByEmail(dbUser.email);
     }
 
     if (teacherData) {

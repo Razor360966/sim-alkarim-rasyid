@@ -12,6 +12,7 @@ import { APP_CONFIG } from "../config/appVersion";
 import OfflineBanner from "../components/OfflineBanner";
 import PwaUpdateBanner from "../components/PwaUpdateBanner";
 import { useHomeroomAssignment } from "../hooks/useHomeroomAssignment";
+import { resolveAllowedSidebarMenuItems } from "../utils/raporAccess";
 import { 
   LayoutDashboard, 
   CalendarDays, 
@@ -227,6 +228,8 @@ export const MainLayout: React.FC = () => {
     // Modul e-Rapor
     { name: "Biodata & Cover Rapor", path: "/e-rapor/student-biodata", icon: UserCheck, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
     { name: "Input Nilai Mapel", path: "/e-rapor/input", icon: BookOpen, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
+    { name: "Ekstrakurikuler & Validasi", path: "/e-rapor/ekstrakurikuler", icon: Award, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
+    { name: "Perkembangan Santri", path: "/perkembangan-santri", icon: Heart, roles: ["admin", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator", "musrif"], group: "Modul e-Rapor" },
     { name: "Wali Kelas & Verifikasi", path: "/e-rapor/wali-kelas", icon: Shield, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
     { name: "Monitoring Kelengkapan Nilai", path: "/e-rapor/monitoring-nilai", icon: ClipboardCheck, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
     { name: "Leger Nilai", path: "/e-rapor/leger", icon: Layers, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "operator"], group: "Modul e-Rapor" },
@@ -243,81 +246,27 @@ export const MainLayout: React.FC = () => {
     { name: "Agenda Rutin", path: "/settings/agendas", icon: Calendar, roles: ["admin", "kepala sekolah", "operator"], group: "Pengaturan Sekolah" },
   ];
 
-  // Filter menu based on the currently selected active role workspace
-  const getMappedActiveRoles = (activeRoleVal: string): string[] => {
-    const role = (activeRoleVal || "").toLowerCase();
-    if (role === "wakakur" || role === "wakasis" || role === "wakasarpras" || role === "wakil kepala sekolah") {
-      return ["wakil kepala sekolah"];
-    }
-    if (role === "kepala_sekolah" || role === "kepala sekolah") {
-      return ["kepala sekolah", "pimpinan"];
-    }
-    if (role === "ketua_yayasan" || role === "ketua yayasan") {
-      return ["ketua yayasan", "pimpinan"];
-    }
-    if (role === "tata_usaha" || role === "tata usaha") {
-      return ["tata usaha", "operator"];
-    }
-    if (role === "guru_halaqoh" || role === "guru halaqoh") {
-      return ["guru halaqoh"];
-    }
-    return [role];
-  };
-
-  const activeMappedRoles = getMappedActiveRoles(activeRole || user.role || "");
-  let allowedMenuItems = menuItems.filter(item => {
-    if (item.path === "/leaves") {
-      const isDirectAdmin = activeMappedRoles.includes("admin") || activeMappedRoles.includes("operator");
-      const isWakakur = (activeRole || user.role || "").toLowerCase().includes("wakakur") ||
-                        (user.roles || []).some(r => (r || "").toLowerCase().includes("wakakur"));
-      return isDirectAdmin || isWakakur;
-    }
-
-    if (item.path === "/inventaris-santri") {
-      const isAdminUser = activeMappedRoles.includes("admin") || activeMappedRoles.includes("operator");
-      return isAdminUser || isAssignedPetugas;
-    }
-
-    // SIMAK — E-RAPOR MENU RBAC-2: Modul e-Rapor menu visibility based on active homeroom teacher assignment
-    const isHomeroomExclusiveItem =
-      item.path === "/e-rapor/student-biodata" ||
-      item.path === "/e-rapor/wali-kelas" ||
-      item.path === "/e-rapor/monitoring-nilai" ||
-      item.path === "/rapor-tengah-semester";
-
-    if (isHomeroomExclusiveItem) {
-      const hasPrivilegedAccess = activeMappedRoles.some(r =>
-        ["admin", "operator", "kepala sekolah", "wakil kepala sekolah", "pimpinan", "ketua yayasan"].includes(r)
-      );
-      // If user does not have administrative/leadership privilege and is operating as guru
-      if (!hasPrivilegedAccess && activeMappedRoles.includes("guru")) {
-        // Hide from teachers who are not actively assigned as Wali Kelas
-        if (!isHomeroomTeacher) {
-          return false;
-        }
-      }
-    }
-
-    return item.roles.some(r => activeMappedRoles.includes(r));
-  });
-
-  if (activeMappedRoles.includes("kepala sekolah")) {
-    allowedMenuItems = [
+  const allowedMenuItems = resolveAllowedSidebarMenuItems({
+    menuItems,
+    user,
+    activeRole,
+    isHomeroomTeacher,
+    isAssignedPetugas,
+    kepalaSekolahMenuItems: [
       { name: "Dashboard Eksekutif", path: "/", icon: LayoutDashboard, roles: ["kepala sekolah"] },
       { name: "Profil Saya", path: "/profile", icon: UserIcon, roles: ["kepala sekolah"], group: "Akun Saya" },
       { name: "Tentang Aplikasi", path: "/about", icon: Info, roles: ["kepala sekolah"], group: "Akun Saya" },
       { name: "Pengaturan Akun", path: "/change-password", icon: SettingsIcon, roles: ["kepala sekolah"], group: "Akun Saya" }
-    ];
-  } else if (activeMappedRoles.includes("ketua yayasan")) {
-    allowedMenuItems = [
+    ],
+    ketuaYayasanMenuItems: [
       { name: "Dashboard Yayasan", path: "/", icon: LayoutDashboard, roles: ["ketua yayasan"] },
       { name: "Profil Saya", path: "/profile", icon: UserIcon, roles: ["ketua yayasan"], group: "Akun Saya" },
       { name: "Tentang Aplikasi", path: "/about", icon: Info, roles: ["ketua yayasan"], group: "Akun Saya" },
       { name: "Pengaturan Akun", path: "/change-password", icon: SettingsIcon, roles: ["ketua yayasan"], group: "Akun Saya" }
-    ];
-  } else if (user.role === "musrif") {
-    allowedMenuItems = [
+    ],
+    musrifMenuItems: [
       { name: "Dashboard", path: "/", icon: LayoutDashboard, roles: ["musrif"] },
+      { name: "Perkembangan Santri", path: "/perkembangan-santri", icon: Heart, roles: ["musrif"], group: "Halaqah Musrif (Asrama)" },
       { name: "Kelompok Asrama", path: "/musrif-journals?tab=kelompok", icon: Users, roles: ["musrif"], group: "Halaqah Musrif (Asrama)" },
       { name: "Jurnal Asrama", path: "/musrif-journals?tab=jurnal", icon: BookOpen, roles: ["musrif"], group: "Halaqah Musrif (Asrama)" },
       { name: "Rekap Perkembangan Santri", path: "/musrif-journals?tab=rekap", icon: Award, roles: ["musrif"], group: "Halaqah Musrif (Asrama)" },
@@ -326,9 +275,8 @@ export const MainLayout: React.FC = () => {
       { name: "Profil Saya", path: "/profile", icon: UserIcon, roles: ["musrif"], group: "Akun Saya" },
       { name: "Tentang Aplikasi", path: "/about", icon: Info, roles: ["musrif"], group: "Akun Saya" },
       { name: "Pengaturan Akun", path: "/change-password", icon: SettingsIcon, roles: ["musrif"], group: "Akun Saya" }
-    ];
-  } else if (activeMappedRoles.includes("guru halaqoh") || user.role === "guru halaqoh") {
-    allowedMenuItems = [
+    ],
+    guruHalaqohMenuItems: [
       { name: "Dashboard", path: "/", icon: LayoutDashboard, roles: ["guru halaqoh"] },
       { name: "Scan QR Halaqah", path: "/teaching-qr-checkin", icon: QrCode, roles: ["guru halaqoh"], group: "Halaqah Al-Qur'an (Tahfidz)" },
       { name: "Kelompok Halaqah", path: "/musrif-journals?tab=kelompok", icon: Users, roles: ["guru halaqoh"], group: "Halaqah Al-Qur'an (Tahfidz)" },
@@ -339,8 +287,8 @@ export const MainLayout: React.FC = () => {
       { name: "Profil Saya", path: "/profile", icon: UserIcon, roles: ["guru halaqoh"], group: "Akun Saya" },
       { name: "Tentang Aplikasi", path: "/about", icon: Info, roles: ["guru halaqoh"], group: "Akun Saya" },
       { name: "Pengaturan Akun", path: "/change-password", icon: SettingsIcon, roles: ["guru halaqoh"], group: "Akun Saya" }
-    ];
-  }
+    ]
+  });
 
   const handleLogout = async () => {
     try {

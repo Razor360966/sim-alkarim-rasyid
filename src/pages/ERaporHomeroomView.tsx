@@ -13,8 +13,10 @@ import { normalizeSemesterLabel } from "../utils/gradeLevelHelper";
 import {
   ERaporSubjectCompleteness,
   ERaporClassVerification,
-  ERaporGradeChangeRequest
+  ERaporGradeChangeRequest,
+  ERaporHomeroomNote
 } from "../types/eRapor.types";
+import { homeroomNotesService } from "../services/homeroomNotes.service";
 import { ERaporPrintable } from "../components/ERaporPrintable";
 import { resolveCanonicalTeacherId } from "../services/homeroom.service";
 import { isPrivilegedRaporRole, resolveAuthorizedRaporClasses } from "../utils/raporAccess";
@@ -32,7 +34,10 @@ import {
   X,
   FileText,
   User,
-  BookOpen
+  BookOpen,
+  MessageSquare,
+  Save,
+  Building2
 } from "lucide-react";
 
 export default function ERaporHomeroomView() {
@@ -57,14 +62,22 @@ export default function ERaporHomeroomView() {
   const [pendingRequests, setPendingRequests] = useState<ERaporGradeChangeRequest[]>([]);
 
   // UI States
-  const [activeTab, setActiveTab] = useState<"subjects" | "validation" | "print" | "requests">("subjects");
+  const [activeTab, setActiveTab] = useState<"subjects" | "notes" | "validation" | "print" | "requests">("subjects");
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isVerifying, setIsVerifying] = useState<boolean>(false);
   const [uncompletedBreakdown, setUncompletedBreakdown] = useState<string[]>([]);
   const [searchStudent, setSearchStudent] = useState<string>("");
 
+  // Catatan Wali Kelas State
+  const [homeroomNotesMap, setHomeroomNotesMap] = useState<Record<string, ERaporHomeroomNote>>({});
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [savingNoteStudentId, setSavingNoteStudentId] = useState<string | null>(null);
+  const [isSavingAllNotes, setIsSavingAllNotes] = useState<boolean>(false);
+  const [notesError, setNotesError] = useState<string | null>(null);
+
   // Print Modal State
   const [selectedStudentForPrint, setSelectedStudentForPrint] = useState<Student | null>(null);
+  const [printReportType, setPrintReportType] = useState<"UMUM" | "PONDOK">("UMUM");
   const [printData, setPrintData] = useState<any>(null);
   const [isPrintLoading, setIsPrintLoading] = useState<boolean>(false);
 
@@ -136,17 +149,29 @@ export default function ERaporHomeroomView() {
       if (!isPrivilegedUser && !classes.some((c) => c.id === selectedClassId)) return;
 
       setIsLoading(true);
+      setNotesError(null);
       try {
         const allStudents = await studentService.getStudents();
         const classStudents = allStudents.filter((s) => s.classId === selectedClassId && isStudentActive(s));
 
-        const [monitoring, requests] = await Promise.all([
+        const [monitoring, requests, ver, notesList] = await Promise.all([
           eRaporService.getHomeroomMonitoringData(
             selectedAcademicYearId,
             selectedSemesterId,
             selectedClassId
           ),
-          eRaporService.getPendingGradeRequests(selectedClassId)
+          eRaporService.getPendingGradeRequests(selectedClassId),
+          eRaporService.getClassVerification(
+            selectedAcademicYearId,
+            selectedSemesterId,
+            selectedClassId
+          ),
+          homeroomNotesService
+            .getNotesForClass(selectedAcademicYearId, selectedSemesterId, selectedClassId)
+            .catch((err: any) => {
+              setNotesError(err?.message || "Gagal memuat Catatan Wali Kelas.");
+              return [] as ERaporHomeroomNote[];
+            })
         ]);
 
         setSubjectCompleteness([
@@ -155,16 +180,24 @@ export default function ERaporHomeroomView() {
         ]);
         setStudents(classStudents);
         setPendingRequests(requests);
-
-        const ver = await eRaporService.getClassVerification(
-          selectedAcademicYearId,
-          selectedSemesterId,
-          selectedClassId
-        );
         setVerification(ver);
-      } catch (e) {
+
+        const nextNotesMap: Record<string, ERaporHomeroomNote> = {};
+        notesList.forEach((n) => {
+          if (n.studentId) nextNotesMap[n.studentId] = n;
+        });
+        setHomeroomNotesMap(nextNotesMap);
+
+        const nextDrafts: Record<string, string> = {};
+        classStudents.forEach((st) => {
+          if (st.id) {
+            nextDrafts[st.id] = nextNotesMap[st.id]?.note || "";
+          }
+        });
+        setNoteDrafts(nextDrafts);
+      } catch (e: any) {
         console.error("Error loading homeroom data:", e);
-        toast("Gagal memuat data monitoring Wali Kelas.", "error");
+        toast(e?.message || "Gagal memuat data monitoring Wali Kelas.", "error");
       } finally {
         setIsLoading(false);
       }
@@ -280,13 +313,99 @@ export default function ERaporHomeroomView() {
     }
   };
 
+  const isClassLockedForNotes = useMemo(() => {
+    if (isPrivilegedUser) return false;
+    return verification?.status === "LOCKED" || verification?.status === "TERVERIFIKASI";
+  }, [isPrivilegedUser, verification]);
+
+  const handleSaveSingleNote = async (st: Student) => {
+    if (!st.id || !selectedAcademicYearId || !selectedSemesterId || !selectedClassId) return;
+    if (isClassLockedForNotes) {
+      toast("Kelas sudah diverifikasi/dikunci. Buka kunci terlebih dahulu untuk mengubah Catatan Wali Kelas.", "error");
+      return;
+    }
+    setSavingNoteStudentId(st.id);
+    try {
+      const saved = await homeroomNotesService.saveNoteForStudent(
+        {
+          academicYearId: selectedAcademicYearId,
+          semesterId: selectedSemesterId,
+          classId: selectedClassId,
+          className: selectedClassObj?.name || "",
+          studentId: st.id,
+          studentName: st.name || "Santri",
+          studentNis: st.nis || "",
+          note: noteDrafts[st.id] || ""
+        },
+        user?.uid || "",
+        user?.name || "Wali Kelas"
+      );
+      setHomeroomNotesMap((prev) => ({ ...prev, [st.id!]: saved }));
+      setNoteDrafts((prev) => ({ ...prev, [st.id!]: saved.note }));
+      toast(`Catatan Wali Kelas untuk ${st.name} berhasil disimpan.`, "success");
+    } catch (e: any) {
+      console.error("Error saving homeroom note:", e);
+      toast(e?.message || "Gagal menyimpan Catatan Wali Kelas.", "error");
+    } finally {
+      setSavingNoteStudentId(null);
+    }
+  };
+
+  const handleSaveAllModifiedNotes = async () => {
+    if (!selectedAcademicYearId || !selectedSemesterId || !selectedClassId) return;
+    if (isClassLockedForNotes) {
+      toast("Kelas sudah diverifikasi/dikunci.", "error");
+      return;
+    }
+    const dirtyStudents = students.filter((st) => {
+      if (!st.id) return false;
+      const savedVal = (homeroomNotesMap[st.id]?.note || "").trim();
+      const draftVal = (noteDrafts[st.id] || "").trim();
+      return savedVal !== draftVal;
+    });
+    if (dirtyStudents.length === 0) {
+      toast("Tidak ada perubahan Catatan Wali Kelas untuk disimpan.", "info");
+      return;
+    }
+    setIsSavingAllNotes(true);
+    try {
+      const updatedMap = { ...homeroomNotesMap };
+      for (const st of dirtyStudents) {
+        const saved = await homeroomNotesService.saveNoteForStudent(
+          {
+            academicYearId: selectedAcademicYearId,
+            semesterId: selectedSemesterId,
+            classId: selectedClassId,
+            className: selectedClassObj?.name || "",
+            studentId: st.id!,
+            studentName: st.name || "Santri",
+            studentNis: st.nis || "",
+            note: noteDrafts[st.id!] || ""
+          },
+          user?.uid || "",
+          user?.name || "Wali Kelas"
+        );
+        updatedMap[st.id!] = saved;
+      }
+      setHomeroomNotesMap(updatedMap);
+      toast(`${dirtyStudents.length} Catatan Wali Kelas berhasil disimpan.`, "success");
+    } catch (e: any) {
+      console.error("Error saving batch homeroom notes:", e);
+      toast(e?.message || "Gagal menyimpan Catatan Wali Kelas.", "error");
+    } finally {
+      setIsSavingAllNotes(false);
+    }
+  };
+
   // Open Student Report Card Print Preview
-  const handleOpenPrintPreview = async (st: Student) => {
+  const handleOpenPrintPreview = async (st: Student, initialType: "UMUM" | "PONDOK" = "UMUM") => {
     if (!isPrivilegedUser && !classes.some((c) => c.id === selectedClassId)) {
       toast("Anda tidak memiliki akses untuk mencetak rapor kelas ini.", "error");
       return;
     }
+    setPrintReportType(initialType);
     setSelectedStudentForPrint(st);
+    setPrintData(null);
     setIsPrintLoading(true);
     try {
       const currentYearObj = academicYears.find((y) => y.id === selectedAcademicYearId);
@@ -310,9 +429,9 @@ export default function ERaporHomeroomView() {
         semester: normalizeSemesterLabel(currentSemObj),
         printConfig: printSettingsConfig
       });
-    } catch (e) {
+    } catch (e: any) {
       console.error("Error generating report card data:", e);
-      toast("Gagal menyiapkan data cetak rapor.", "error");
+      toast(e?.message || "Gagal menyiapkan data cetak rapor.", "error");
     } finally {
       setIsPrintLoading(false);
     }
@@ -460,7 +579,7 @@ export default function ERaporHomeroomView() {
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 dark:border-zinc-800 gap-2">
+      <div className="flex flex-wrap border-b border-slate-200 dark:border-zinc-800 gap-2">
         <button
           onClick={() => setActiveTab("subjects")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 transition-all flex items-center gap-2 ${
@@ -470,6 +589,19 @@ export default function ERaporHomeroomView() {
           }`}
         >
           <BookOpen className="w-4 h-4" /> Progress Nilai Mapel ({subjectCompleteness.length})
+        </button>
+
+        <button
+          onClick={() => setActiveTab("notes")}
+          className={`pb-3 px-4 text-xs font-bold border-b-2 transition-all flex items-center gap-2 ${
+            activeTab === "notes"
+              ? "border-emerald-500 text-emerald-600 dark:text-emerald-400"
+              : "border-transparent text-slate-500 hover:text-slate-700"
+          }`}
+        >
+          <MessageSquare className="w-4 h-4" /> Catatan Wali Kelas (
+          {(Object.values(homeroomNotesMap) as ERaporHomeroomNote[]).filter((n) => n?.note?.trim()).length}/
+          {students.length})
         </button>
 
         <button
@@ -571,6 +703,126 @@ export default function ERaporHomeroomView() {
         </div>
       )}
 
+      {/* Tab 2: Catatan Wali Kelas */}
+      {activeTab === "notes" && (
+        <div className="space-y-4">
+          {notesError && (
+            <div className="p-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{notesError}</span>
+            </div>
+          )}
+
+          {isClassLockedForNotes && (
+            <div className="p-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>
+                Status kelas saat ini sudah <strong>{verification?.status}</strong>. Buka kunci di tab Verifikasi & Kunci Kelas terlebih dahulu jika ingin mengubah Catatan Wali Kelas.
+              </span>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-zinc-900 p-4 rounded-xl border border-slate-200 dark:border-zinc-800">
+            <div className="relative flex-1 max-w-sm">
+              <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+              <input
+                type="text"
+                value={searchStudent}
+                onChange={(e) => setSearchStudent(e.target.value)}
+                placeholder="Cari nama santri atau NIS..."
+                className="w-full text-xs pl-9 pr-4 py-2 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl"
+              />
+            </div>
+
+            <button
+              onClick={handleSaveAllModifiedNotes}
+              disabled={isSavingAllNotes || isClassLockedForNotes}
+              className="px-4 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl transition-all flex items-center gap-2"
+            >
+              {isSavingAllNotes ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              Simpan Semua Perubahan
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            {filteredStudents.map((st, idx) => {
+              const savedNote = st.id ? homeroomNotesMap[st.id] : undefined;
+              const draftVal = st.id ? (noteDrafts[st.id] ?? "") : "";
+              const isDirty = (savedNote?.note || "").trim() !== draftVal.trim();
+              const isFilled = draftVal.trim().length > 0;
+
+              return (
+                <div
+                  key={st.id}
+                  className="bg-white dark:bg-zinc-900 p-4 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-6 h-6 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 text-[11px] font-bold flex items-center justify-center">
+                        {idx + 1}
+                      </span>
+                      <div>
+                        <h4 className="text-xs font-bold text-slate-800 dark:text-zinc-100">{st.name}</h4>
+                        <p className="text-[10px] text-slate-400">NIS: {st.nis || "-"}</p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {isDirty ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                          Belum Disimpan
+                        </span>
+                      ) : savedNote?.note?.trim() ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                          Tersimpan
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">
+                          Kosong
+                        </span>
+                      )}
+
+                      <button
+                        onClick={() => handleSaveSingleNote(st)}
+                        disabled={savingNoteStudentId === st.id || isClassLockedForNotes || (!isDirty && !isFilled)}
+                        className="px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg transition-all flex items-center gap-1.5"
+                      >
+                        {savingNoteStudentId === st.id ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Save className="w-3.5 h-3.5" />
+                        )}
+                        Simpan
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea
+                    rows={3}
+                    value={draftVal}
+                    disabled={isClassLockedForNotes}
+                    onChange={(e) => {
+                      if (!st.id) return;
+                      const val = e.target.value;
+                      setNoteDrafts((prev) => ({ ...prev, [st.id!]: val }));
+                    }}
+                    placeholder="Tuliskan catatan resmi Wali Kelas untuk dicetak pada Rapor Sekolah (kosongkan jika belum ada)..."
+                    className="w-full text-xs p-3 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl focus:ring-2 focus:ring-emerald-500 disabled:opacity-70"
+                  />
+
+                  {savedNote?.updatedAt && (
+                    <p className="text-[10px] text-slate-400">
+                      Terakhir diperbarui oleh <strong className="text-slate-600 dark:text-zinc-300">{savedNote.updatedBy || "Wali Kelas"}</strong> pada{" "}
+                      {new Date(savedNote.updatedAt).toLocaleString("id-ID")}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Tab 2: Validation & Lock */}
       {activeTab === "validation" && (
         <div className="space-y-6">
@@ -654,29 +906,51 @@ export default function ERaporHomeroomView() {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredStudents.map((st) => (
-              <div
-                key={st.id}
-                className="bg-white dark:bg-zinc-900 p-4 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm flex items-center justify-between gap-3"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-sm">
-                    {st.name?.charAt(0) || "S"}
+            {filteredStudents.map((st) => {
+              const hasNote = Boolean(st.id && homeroomNotesMap[st.id]?.note?.trim());
+              return (
+                <div
+                  key={st.id}
+                  className="bg-white dark:bg-zinc-900 p-4 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm flex flex-col justify-between gap-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-sm shrink-0">
+                        {st.name?.charAt(0) || "S"}
+                      </div>
+                      <div>
+                        <h4 className="text-xs font-bold text-slate-800 dark:text-zinc-100">{st.name}</h4>
+                        <p className="text-[10px] text-slate-400">NIS: {st.nis || "-"}</p>
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${
+                        hasNote
+                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                          : "bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400"
+                      }`}
+                    >
+                      {hasNote ? "Catatan Ada" : "Catatan Kosong"}
+                    </span>
                   </div>
-                  <div>
-                    <h4 className="text-xs font-bold text-slate-800 dark:text-zinc-100">{st.name}</h4>
-                    <p className="text-[10px] text-slate-400">NIS: {st.nis || "-"}</p>
+
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      onClick={() => handleOpenPrintPreview(st, "UMUM")}
+                      className="px-2.5 py-2 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-all flex items-center justify-center gap-1.5"
+                    >
+                      <FileText className="w-3.5 h-3.5" /> Rapor Sekolah
+                    </button>
+                    <button
+                      onClick={() => handleOpenPrintPreview(st, "PONDOK")}
+                      className="px-2.5 py-2 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-all flex items-center justify-center gap-1.5"
+                    >
+                      <Building2 className="w-3.5 h-3.5" /> Rapor Pondok
+                    </button>
                   </div>
                 </div>
-
-                <button
-                  onClick={() => handleOpenPrintPreview(st)}
-                  className="px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-all flex items-center gap-1.5"
-                >
-                  <Printer className="w-3.5 h-3.5" /> Pratinjau Rapor
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -723,16 +997,19 @@ export default function ERaporHomeroomView() {
       {selectedStudentForPrint && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white dark:bg-zinc-900 rounded-2xl max-w-4xl w-full p-6 shadow-2xl border border-slate-200 dark:border-zinc-800 space-y-4 my-8">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-zinc-800 pb-4">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-zinc-800 pb-4 print:hidden">
               <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100 flex items-center gap-2">
-                <Printer className="w-5 h-5 text-emerald-500" /> Pratinjau Rapor Resmi – {selectedStudentForPrint.name}
+                <Printer className="w-5 h-5 text-emerald-500" /> Pratinjau{" "}
+                {printReportType === "PONDOK" ? "Rapor Pondok" : "Rapor Sekolah"} –{" "}
+                {selectedStudentForPrint.name}
               </h3>
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => window.print()}
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-xs flex items-center gap-1.5 shadow-md"
                 >
-                  <Printer className="w-4 h-4" /> Cetak ke PDF / Printer
+                  <Printer className="w-4 h-4" /> Cetak{" "}
+                  {printReportType === "PONDOK" ? "Rapor Pondok" : "Rapor Sekolah"} (PDF)
                 </button>
                 <button
                   onClick={() => setSelectedStudentForPrint(null)}
@@ -743,13 +1020,26 @@ export default function ERaporHomeroomView() {
               </div>
             </div>
 
+            {printReportType === "UMUM" && printData?.unvalidatedExtracurriculars?.length > 0 && (
+              <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2 print:hidden">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <strong>Ekstrakurikuler Belum Divalidasi Wakasis:</strong>{" "}
+                  {printData.unvalidatedExtracurriculars
+                    .map((u: any) => `${u.extracurricularName} (${u.validationStatus || "DRAFT"})`)
+                    .join(", ")}
+                  . Data yang belum berstatus <strong>TERVALIDASI</strong> otomatis tidak dicetak pada Rapor Sekolah.
+                </div>
+              </div>
+            )}
+
             {isPrintLoading ? (
               <div className="p-12 text-center text-slate-500 flex flex-col items-center gap-2">
                 <RefreshCw className="w-6 h-6 animate-spin text-emerald-500" />
                 <p className="text-xs">Menyiapkan dokumen rapor...</p>
               </div>
             ) : printData ? (
-              <div className="max-h-[70vh] overflow-y-auto border p-4 bg-slate-50 rounded-xl">
+              <div className="max-h-[70vh] overflow-y-auto border p-4 bg-slate-50 rounded-xl print:max-h-none print:overflow-visible print:border-0 print:p-0 print:bg-white">
                 <ERaporPrintable
                   student={printData.student}
                   className={printData.className}
@@ -763,8 +1053,12 @@ export default function ERaporHomeroomView() {
                   generalSubjects={printData.generalSubjects}
                   pondokSubjects={printData.pondokSubjects}
                   extracurriculars={printData.extracurriculars}
+                  homeroomNote={printData.homeroomNote}
+                  musrifDevelopment={printData.musrifDevelopment}
                   verification={printData.verification}
                   printConfig={printData.printConfig}
+                  forcedReportType={printReportType}
+                  onReportTypeChange={setPrintReportType}
                 />
               </div>
             ) : null}

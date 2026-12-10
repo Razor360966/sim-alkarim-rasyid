@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { academicYearService } from "../services/academicYearService";
@@ -709,41 +710,7 @@ export default function ERaporTeacherInput() {
             setAssessmentsMap(map);
           }
         } else if (inputMode === "EKSKUL") {
-          if (!selectedEkskulId) return;
-
-          const loadedEkskulAssessments = await eRaporService.getExtracurricularAssessments(
-            selectedAcademicYearId,
-            selectedSemesterId,
-            selectedClassId,
-            selectedEkskulId
-          );
-
-          const targetEkskul = extracurriculars.find((e) => e.id === selectedEkskulId);
-
-          const map = new Map<string, ERaporExtracurricularAssessment>();
-          loadedStudents.forEach((st) => {
-            const existing = loadedEkskulAssessments.find((a) => a.studentId === st.id);
-            if (existing) {
-              map.set(st.id!, { ...existing });
-            } else {
-              map.set(st.id!, {
-                academicYearId: selectedAcademicYearId,
-                semesterId: selectedSemesterId,
-                classId: selectedClassId,
-                extracurricularId: selectedEkskulId,
-                extracurricularName: targetEkskul?.name || "Ekstrakurikuler",
-                studentId: st.id!,
-                studentName: st.name || "Siswa",
-                pembinaId: user?.uid || "",
-                pembinaName: user?.name || "Pembina",
-                participationStatus: "Aktif",
-                progress: "Menunjukkan keaktifan dan semangat yang baik dalam mengikuti kegiatan.",
-                notes: "",
-                status: "LENGKAP"
-              });
-            }
-          });
-          setEkskulAssessmentsMap(map);
+          setEkskulAssessmentsMap(new Map());
         }
 
         setHasUnsavedChanges(false);
@@ -1214,9 +1181,7 @@ export default function ERaporTeacherInput() {
           toast("Seluruh nilai Rapor Umum berhasil disimpan!", "success");
         }
       } else if (inputMode === "EKSKUL") {
-        const list = Array.from(ekskulAssessmentsMap.values());
-        await eRaporService.saveBatchExtracurricularAssessments(list, user?.uid || "", user?.name || "Pembina");
-        toast("Seluruh nilai Ekstrakurikuler berhasil disimpan!", "success");
+        toast("Pengelolaan & validasi ekstrakurikuler telah dipindahkan ke menu Ekstrakurikuler & Validasi Wakasis.", "info");
       }
 
       setHasUnsavedChanges(false);
@@ -2286,77 +2251,27 @@ export default function ERaporTeacherInput() {
           </div>
           )
         ) : (
-          /* ==================== 3. RAPOR EKSTRAKURIKULER MATRIX ==================== */
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-emerald-50/80 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-900 text-slate-700 dark:text-emerald-200">
-                  <th className="p-3 w-10 text-center font-bold">No</th>
-                  <th className="p-3 min-w-[200px] font-bold">Nama Siswa / NIS</th>
-                  <th className="p-3 w-40 font-bold">Status Keikutsertaan</th>
-                  <th className="p-3 font-bold">Deskripsi Kemajuan Siswa (Rapor Ekstrakurikuler)</th>
-                  <th className="p-3 min-w-[150px] font-bold">Catatan Pembina</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-zinc-800">
-                {students.map((st, sIdx) => {
-                  const eAss = ekskulAssessmentsMap.get(st.id!) || {
-                    participationStatus: "Aktif",
-                    progress: "Menunjukkan keaktifan dan keikutsertaan yang baik.",
-                    notes: ""
-                  };
-
-                  return (
-                    <tr key={st.id} className="hover:bg-slate-50/50 dark:hover:bg-zinc-800/40 transition-colors">
-                      <td className="p-3 text-center text-slate-400 font-medium">{sIdx + 1}</td>
-                      <td className="p-3">
-                        <div className="font-bold text-slate-800 dark:text-zinc-100">{st.name}</div>
-                        <div className="text-[10px] text-slate-400">NIS: {st.nis || "-"}</div>
-                      </td>
-
-                      {/* Status Keikutsertaan */}
-                      <td className="p-2">
-                        <select
-                          disabled={isInputDisabled}
-                          value={eAss.participationStatus}
-                          onChange={(e) => handleEkskulChange(st.id!, "participationStatus", e.target.value)}
-                          className="w-full text-xs p-2 rounded-lg border bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 font-semibold"
-                        >
-                          <option value="Sangat Aktif">⭐ Sangat Aktif</option>
-                          <option value="Aktif">Aktif</option>
-                          <option value="Cukup">Cukup</option>
-                          <option value="Kurang">Kurang</option>
-                        </select>
-                      </td>
-
-                      {/* Deskripsi Kemajuan */}
-                      <td className="p-2">
-                        <textarea
-                          rows={2}
-                          disabled={isInputDisabled}
-                          value={eAss.progress}
-                          onChange={(e) => handleEkskulChange(st.id!, "progress", e.target.value)}
-                          placeholder="Catatan perkembangan keterampilan dan sikap siswa dalam ekstrakurikuler..."
-                          className="w-full text-xs p-2 rounded-lg border bg-slate-50 dark:bg-zinc-800/80 border-slate-200 dark:border-zinc-700"
-                        />
-                      </td>
-
-                      {/* Catatan Pembina */}
-                      <td className="p-2">
-                        <input
-                          type="text"
-                          disabled={isInputDisabled}
-                          value={eAss.notes || ""}
-                          onChange={(e) => handleEkskulChange(st.id!, "notes", e.target.value)}
-                          placeholder="Catatan tambahan..."
-                          className="w-full text-xs p-2 rounded-lg border bg-slate-50 dark:bg-zinc-800/80 border-slate-200 dark:border-zinc-700"
-                        />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          /* ==================== 3. REDIRECT KE MODUL EKSTRAKURIKULER & VALIDASI WAKASIS ==================== */
+          <div className="p-10 text-center space-y-4">
+            <div className="w-14 h-14 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 rounded-2xl flex items-center justify-center mx-auto border border-indigo-200 dark:border-indigo-900">
+              <Award className="w-7 h-7" />
+            </div>
+            <div className="max-w-lg mx-auto space-y-1.5">
+              <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100">
+                Modul Ekstrakurikuler & Validasi Wakasis
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
+                Sesuai alur terbaru SIMAK, penginputan peserta ekstrakurikuler (hanya santri yang mengikuti) serta proses validasi oleh Wakasis sebelum masuk ke Rapor Sekolah dikelola melalui modul khusus <strong>Ekstrakurikuler & Validasi</strong>.
+              </p>
+            </div>
+            <div>
+              <Link
+                to="/e-rapor/ekstrakurikuler"
+                className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-md transition-all"
+              >
+                <Award className="w-4 h-4" /> Buka Modul Ekstrakurikuler & Validasi
+              </Link>
+            </div>
           </div>
         )}
       </div>

@@ -20,6 +20,8 @@ import {
   ERaporPondokScheme,
   ERaporExtracurricular,
   ERaporExtracurricularAssessment,
+  ERaporHomeroomNote,
+  MusrifStudentDevelopment,
   ERaporClassVerification,
   ERaporClassVerificationStatus,
   ERaporGradeChangeRequest,
@@ -43,16 +45,25 @@ import { semesterService } from "./semester.service";
 import { studentService } from "./studentService";
 import { subjectService } from "./subjectService";
 import { teacherAssignmentService } from "./teacherAssignment.service";
+import { homeroomNotesService } from "./homeroomNotes.service";
+import { musrifDevelopmentService } from "./musrifDevelopment.service";
 import { getSubjectGroupType, isSubjectReportVisible } from "../utils/subjectHelper";
 import {
   sanitizeDocIdPart,
   buildAssessmentDocId,
   buildPondokSchemeDocId,
   buildPondokAssessmentDocId,
-  buildClassVerificationDocId
+  buildClassVerificationDocId,
+  buildExtracurricularAssessmentDocId
 } from "../utils/docIdHelper";
 
-export { buildAssessmentDocId, buildPondokSchemeDocId, buildPondokAssessmentDocId, buildClassVerificationDocId };
+export {
+  buildAssessmentDocId,
+  buildPondokSchemeDocId,
+  buildPondokAssessmentDocId,
+  buildClassVerificationDocId,
+  buildExtracurricularAssessmentDocId
+};
 
 const COLLECTION_TPS = "e_rapor_tps";
 const COLLECTION_ASSESSMENTS = "e_rapor_assessments";
@@ -439,6 +450,10 @@ export const DEFAULT_RAPOR_SETTINGS: ERaporSettingsConfig = {
   },
   headmasterName: "H. Abdullah, M.Pd.",
   headmasterSignatureUrl: "",
+  pimpinanPondokName: "",
+  pimpinanPondokTitle: "Pimpinan Pondok",
+  pimpinanPondokNipNiy: "",
+  pimpinanPondokSignatureUrl: "",
   generalReportHeader: {
     institutionName: "SMP ALKARIM RASYID",
     subTitle: "Sekolah Menengah Pertama Alkarim Rasyid Solok",
@@ -465,15 +480,23 @@ export const eRaporService = {
   // ----------------------------------------------------
   async getSettings(): Promise<ERaporSettingsConfig> {
     try {
-      // Sync headmaster info from school_settings/identity (SSOT)
+      // Sync headmaster & pimpinan pondok info from school_settings/identity (SSOT)
       let ssotPrincipalName = "";
       let ssotSignatureUrl = "";
+      let ssotPimpinanName = "";
+      let ssotPimpinanTitle = "";
+      let ssotPimpinanNip = "";
+      let ssotPimpinanSig = "";
       try {
         const idenSnap = await getDoc(doc(db, "school_settings", "identity"));
         if (idenSnap.exists()) {
           const idData = idenSnap.data();
           ssotPrincipalName = idData.principalName || idData.headmasterName || "";
           ssotSignatureUrl = idData.principalSignatureUrl || idData.headmasterSignatureUrl || "";
+          ssotPimpinanName = idData.pimpinanPondokName || "";
+          ssotPimpinanTitle = idData.pimpinanPondokTitle || "";
+          ssotPimpinanNip = idData.pimpinanPondokNipNiy || "";
+          ssotPimpinanSig = idData.pimpinanPondokSignatureUrl || "";
         }
       } catch (e) {
         console.warn("Error reading school_settings/identity in getSettings:", e);
@@ -503,13 +526,21 @@ export const eRaporService = {
             ...(data.pesantrenReportHeader || {})
           },
           headmasterName: data.headmasterName || ssotPrincipalName || DEFAULT_RAPOR_SETTINGS.headmasterName,
-          headmasterSignatureUrl: data.headmasterSignatureUrl || ssotSignatureUrl || DEFAULT_RAPOR_SETTINGS.headmasterSignatureUrl
+          headmasterSignatureUrl: data.headmasterSignatureUrl || ssotSignatureUrl || DEFAULT_RAPOR_SETTINGS.headmasterSignatureUrl,
+          pimpinanPondokName: data.pimpinanPondokName ?? ssotPimpinanName ?? DEFAULT_RAPOR_SETTINGS.pimpinanPondokName,
+          pimpinanPondokTitle: data.pimpinanPondokTitle || ssotPimpinanTitle || DEFAULT_RAPOR_SETTINGS.pimpinanPondokTitle,
+          pimpinanPondokNipNiy: data.pimpinanPondokNipNiy ?? ssotPimpinanNip ?? DEFAULT_RAPOR_SETTINGS.pimpinanPondokNipNiy,
+          pimpinanPondokSignatureUrl: data.pimpinanPondokSignatureUrl ?? ssotPimpinanSig ?? DEFAULT_RAPOR_SETTINGS.pimpinanPondokSignatureUrl
         } as ERaporSettingsConfig;
       }
       return {
         ...DEFAULT_RAPOR_SETTINGS,
         headmasterName: ssotPrincipalName || DEFAULT_RAPOR_SETTINGS.headmasterName,
-        headmasterSignatureUrl: ssotSignatureUrl || DEFAULT_RAPOR_SETTINGS.headmasterSignatureUrl
+        headmasterSignatureUrl: ssotSignatureUrl || DEFAULT_RAPOR_SETTINGS.headmasterSignatureUrl,
+        pimpinanPondokName: ssotPimpinanName || DEFAULT_RAPOR_SETTINGS.pimpinanPondokName,
+        pimpinanPondokTitle: ssotPimpinanTitle || DEFAULT_RAPOR_SETTINGS.pimpinanPondokTitle,
+        pimpinanPondokNipNiy: ssotPimpinanNip || DEFAULT_RAPOR_SETTINGS.pimpinanPondokNipNiy,
+        pimpinanPondokSignatureUrl: ssotPimpinanSig || DEFAULT_RAPOR_SETTINGS.pimpinanPondokSignatureUrl
       };
     } catch (error) {
       console.error("Error fetching e-Rapor settings:", error);
@@ -544,8 +575,15 @@ export const eRaporService = {
       updatedBy
     }, { merge: true });
 
-    // Sync SSOT principal fields to school_settings/identity doc as well
-    if (config.headmasterName !== undefined || config.headmasterSignatureUrl !== undefined) {
+    // Sync SSOT signatory fields to school_settings/identity doc as well
+    if (
+      config.headmasterName !== undefined ||
+      config.headmasterSignatureUrl !== undefined ||
+      config.pimpinanPondokName !== undefined ||
+      config.pimpinanPondokTitle !== undefined ||
+      config.pimpinanPondokNipNiy !== undefined ||
+      config.pimpinanPondokSignatureUrl !== undefined
+    ) {
       try {
         const schoolIdenRef = doc(db, "school_settings", "identity");
         const updatePayload: Record<string, any> = {};
@@ -557,9 +595,21 @@ export const eRaporService = {
           updatePayload.principalSignatureUrl = config.headmasterSignatureUrl;
           updatePayload.headmasterSignatureUrl = config.headmasterSignatureUrl;
         }
+        if (config.pimpinanPondokName !== undefined) {
+          updatePayload.pimpinanPondokName = config.pimpinanPondokName;
+        }
+        if (config.pimpinanPondokTitle !== undefined) {
+          updatePayload.pimpinanPondokTitle = config.pimpinanPondokTitle;
+        }
+        if (config.pimpinanPondokNipNiy !== undefined) {
+          updatePayload.pimpinanPondokNipNiy = config.pimpinanPondokNipNiy;
+        }
+        if (config.pimpinanPondokSignatureUrl !== undefined) {
+          updatePayload.pimpinanPondokSignatureUrl = config.pimpinanPondokSignatureUrl;
+        }
         await setDoc(schoolIdenRef, updatePayload, { merge: true });
       } catch (err) {
-        console.warn("Could not sync headmaster info to school_settings/identity:", err);
+        console.warn("Could not sync signatory info to school_settings/identity:", err);
       }
     }
   },
@@ -1400,12 +1450,19 @@ export const eRaporService = {
       const snap = await getDocs(q);
       const results: ERaporExtracurricularAssessment[] = [];
       snap.forEach((d) => {
-        results.push({ id: d.id, ...d.data() } as ERaporExtracurricularAssessment);
+        const data = d.data() as ERaporExtracurricularAssessment;
+        if (data.isParticipating === false) return;
+        results.push({ id: d.id, ...data });
       });
       return results;
     } catch (error) {
       console.error("Error fetching extracurricular assessments:", error);
-      return [];
+      if (isPermissionDeniedError(error)) {
+        throw new Error(
+          "Missing or insufficient permissions: Anda tidak memiliki hak akses untuk membaca data ekstrakurikuler ini."
+        );
+      }
+      throw error instanceof Error ? error : new Error("Gagal mengambil data ekstrakurikuler.");
     }
   },
 
@@ -1422,7 +1479,12 @@ export const eRaporService = {
         continue;
       }
 
-      const docId = `${item.academicYearId}_${item.semesterId}_${item.extracurricularId}_${item.studentId}`;
+      const docId = buildExtracurricularAssessmentDocId(
+        item.academicYearId,
+        item.semesterId,
+        item.extracurricularId,
+        item.studentId
+      );
       const docRef = doc(db, COLLECTION_EXTRACURRICULAR_ASSESSMENTS, docId);
 
       const isComplete = Boolean(item.progress && item.progress.trim().length > 0);
@@ -1436,16 +1498,23 @@ export const eRaporService = {
         extracurricularName: item.extracurricularName || "",
         pembinaId: item.pembinaId || currentUserId,
         pembinaName: item.pembinaName || currentUserName,
+        penanggungJawabUid: item.penanggungJawabUid || currentUserId,
         studentId: item.studentId,
         studentName: item.studentName || "",
         studentNis: item.studentNis || "",
+        isParticipating: item.isParticipating !== undefined ? item.isParticipating : true,
         participationStatus: item.participationStatus || "Aktif",
-        progress: item.progress || "",
-        notes: item.notes || "",
-        grade: item.grade || "Sangat Baik",
+        progress: (item.progress || "").trim(),
+        notes: (item.notes || "").trim(),
+        grade: item.grade || "",
         status: isComplete ? "LENGKAP" : "BELUM_LENGKAP",
+        validationStatus: item.validationStatus || "DRAFT",
+        createdAt: item.createdAt || nowStr,
+        createdBy: item.createdBy || currentUserName,
+        createdByUid: item.createdByUid || currentUserId,
         updatedAt: nowStr,
-        updatedBy: currentUserName
+        updatedBy: currentUserName,
+        updatedByUid: currentUserId
       };
 
       batch.set(docRef, payload, { merge: true });
@@ -2100,11 +2169,21 @@ export const eRaporService = {
       ketercapaian: string;
     }[];
     extracurriculars: {
+      id?: string;
       name: string;
+      extracurricularName: string;
       participationStatus: string;
       progress: string;
       notes?: string;
+      validationStatus?: string;
     }[];
+    unvalidatedExtracurriculars: {
+      id?: string;
+      extracurricularName: string;
+      validationStatus?: string;
+    }[];
+    homeroomNote: ERaporHomeroomNote | null;
+    musrifDevelopment: MusrifStudentDevelopment | null;
     verification: ERaporClassVerification | null;
   }> {
     const studentDoc = await getDoc(doc(db, "students", studentId));
@@ -2227,30 +2306,61 @@ export const eRaporService = {
       }
     }
 
-    // Load Extracurriculars for student
+    // Load Extracurriculars for student (STRICTLY validated-only for official Rapor Sekolah output, NO fake Pramuka fallback)
     const ekskulCol = collection(db, COLLECTION_EXTRACURRICULAR_ASSESSMENTS);
-    const ekskulQ = query(ekskulCol, where("academicYearId", "==", academicYearId), where("semesterId", "==", semesterId), where("studentId", "==", studentId));
+    const ekskulQ = query(
+      ekskulCol,
+      where("academicYearId", "==", academicYearId),
+      where("semesterId", "==", semesterId),
+      where("classId", "==", classId),
+      where("studentId", "==", studentId)
+    );
     const ekskulSnap = await getDocs(ekskulQ);
 
-    const extracurriculars: any[] = [];
+    const extracurriculars: {
+      id?: string;
+      name: string;
+      extracurricularName: string;
+      participationStatus: string;
+      progress: string;
+      notes?: string;
+      validationStatus?: string;
+    }[] = [];
+    const unvalidatedExtracurriculars: {
+      id?: string;
+      extracurricularName: string;
+      validationStatus?: string;
+    }[] = [];
+
     ekskulSnap.forEach((d) => {
       const data = d.data() as ERaporExtracurricularAssessment;
-      extracurriculars.push({
-        name: data.extracurricularName,
-        participationStatus: data.participationStatus,
-        progress: data.progress,
-        notes: data.notes
-      });
+      if (data.isParticipating === false) return;
+      if (data.validationStatus === "TERVALIDASI") {
+        extracurriculars.push({
+          id: d.id,
+          name: data.extracurricularName,
+          extracurricularName: data.extracurricularName,
+          participationStatus: data.participationStatus,
+          progress: data.progress,
+          notes: data.notes,
+          validationStatus: data.validationStatus
+        });
+      } else {
+        unvalidatedExtracurriculars.push({
+          id: d.id,
+          extracurricularName: data.extracurricularName,
+          validationStatus: data.validationStatus || "DRAFT"
+        });
+      }
     });
 
-    if (extracurriculars.length === 0) {
-      extracurriculars.push({
-        name: "Pramuka",
-        participationStatus: "Aktif",
-        progress: "Menunjukkan perkembangan baik dalam disiplin dan keterampilan kepramukaan.",
-        notes: "-"
-      });
-    }
+    extracurriculars.sort((a, b) => (a.extracurricularName || "").localeCompare(b.extracurricularName || ""));
+
+    // Load real Catatan Wali Kelas and Musrif Perkembangan Santri in parallel
+    const [homeroomNote, musrifDevelopment] = await Promise.all([
+      homeroomNotesService.getNoteForStudent(academicYearId, semesterId, classId, studentId),
+      musrifDevelopmentService.getDevelopmentForStudent(academicYearId, semesterId, studentId)
+    ]);
 
     return {
       student,
@@ -2262,6 +2372,9 @@ export const eRaporService = {
       umumSubjects: generalSubjects,
       pondokSubjects,
       extracurriculars,
+      unvalidatedExtracurriculars,
+      homeroomNote,
+      musrifDevelopment,
       verification
     };
   },

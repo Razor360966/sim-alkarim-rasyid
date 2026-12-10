@@ -96,3 +96,43 @@ export function buildAssessmentDocId(
   ].join("_");
 }
 
+export function buildExtracurricularAssessmentDocId(
+  academicYearId: string,
+  semesterId: string,
+  extracurricularId: string,
+  studentId: string
+): string {
+  return [
+    sanitizeDocIdPart(academicYearId),
+    sanitizeDocIdPart(semesterId),
+    sanitizeDocIdPart(extracurricularId),
+    sanitizeDocIdPart(studentId)
+  ].join("_");
+}
+
+export function buildHomeroomNoteDocId(
+  academicYearId: string,
+  semesterId: string,
+  classId: string,
+  studentId: string
+): string {
+  return [
+    sanitizeDocIdPart(academicYearId),
+    sanitizeDocIdPart(semesterId),
+    sanitizeDocIdPart(classId),
+    sanitizeDocIdPart(studentId)
+  ].join("_");
+}
+
+export function buildMusrifDevelopmentDocId(
+  academicYearId: string,
+  semesterId: string,
+  studentId: string
+): string {
+  return [
+    sanitizeDocIdPart(academicYearId),
+    sanitizeDocIdPart(semesterId),
+    sanitizeDocIdPart(studentId)
+  ].join("_");
+}
+

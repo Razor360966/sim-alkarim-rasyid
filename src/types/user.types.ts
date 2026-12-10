@@ -38,6 +38,7 @@ export type UserSystemRole =
   | "admin"
   | "kepala sekolah"
   | "wakil kepala sekolah"
+  | "wakasis"
   | "guru"
   | "guru halaqoh"
   | "musrif"

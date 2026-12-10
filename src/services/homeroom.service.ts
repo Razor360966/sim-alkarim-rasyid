@@ -49,18 +49,50 @@ export async function resolveCanonicalTeacherId(
     return user.teacherId.trim();
   }
 
-  // Fallback: search teachers collection by email
-  if (user.email) {
+  // Fallback: search teachers collection by email (case-insensitive) or linked userId
+  if (user.email || user.uid) {
     try {
       const teachersRef = collection(db, "teachers");
-      const q = query(
-        teachersRef,
-        where("email", "==", user.email.toLowerCase().trim()),
-        where("isDeleted", "==", false)
-      );
-      const snapshot = await getDocs(q);
-      if (!snapshot.empty) {
-        return snapshot.docs[0].id;
+      const trimmedEmail = (user.email || "").trim();
+      const lowerEmail = trimmedEmail.toLowerCase();
+
+      if (lowerEmail) {
+        const qLower = query(
+          teachersRef,
+          where("email", "==", lowerEmail),
+          where("isDeleted", "==", false)
+        );
+        const snapLower = await getDocs(qLower);
+        if (!snapLower.empty) {
+          return snapLower.docs[0].id;
+        }
+
+        if (trimmedEmail !== lowerEmail) {
+          const qExact = query(
+            teachersRef,
+            where("email", "==", trimmedEmail),
+            where("isDeleted", "==", false)
+          );
+          const snapExact = await getDocs(qExact);
+          if (!snapExact.empty) {
+            return snapExact.docs[0].id;
+          }
+        }
+      }
+
+      // Case-insensitive email or direct userId fallback across active teachers
+      const allTeachersSnap = await getDocs(teachersRef);
+      for (const docSnap of allTeachersSnap.docs) {
+        const data = docSnap.data();
+        if (data.isDeleted === true) continue;
+        const tUserId = typeof data.userId === "string" ? data.userId.trim() : "";
+        if (user.uid && tUserId && tUserId === user.uid) {
+          return docSnap.id;
+        }
+        const tEmail = typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
+        if (lowerEmail && tEmail && tEmail === lowerEmail) {
+          return docSnap.id;
+        }
       }
     } catch (err) {
       console.error("[homeroomService] Error resolving teacher by email:", err);
@@ -141,11 +173,11 @@ export const homeroomService = {
       const candidateIds = getTeacherIdentityCandidates(user, canonicalTeacherId);
 
       // Filter classes:
-      // 1. Must be active and not soft-deleted
+      // 1. Must be active (status === "Aktif" or unset legacy status) and not soft-deleted
       // 2. Must match the active academic year
       // 3. Must match canonical teacher identity keys (homeroomTeacherId / waliKelasId)
       const activeClasses = allClasses.filter(
-        (c) => c.status === "Aktif" && !c.isDeleted
+        (c) => !c.isDeleted && (!c.status || c.status === "Aktif")
       );
 
       const assignedClasses = activeClasses.filter((c) => {
@@ -185,7 +217,7 @@ export const homeroomService = {
     const candidateIds = getTeacherIdentityCandidates(user, canonicalTeacherId);
 
     return classes.filter((c) => {
-      if (c.isDeleted || c.status !== "Aktif") return false;
+      if (c.isDeleted || (c.status && c.status !== "Aktif")) return false;
       if (!isClassInActiveAcademicYear(c, activeYear)) return false;
       return isAssignedHomeroomClass(c, candidateIds);
     });

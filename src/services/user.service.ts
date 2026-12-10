@@ -24,6 +24,7 @@ export const ROLE_PRIORITIES = [
   "ketua yayasan",
   "kepala sekolah",
   "wakil kepala sekolah",
+  "wakasis",
   "guru",
   "guru halaqoh",
   "musrif",
@@ -183,11 +184,15 @@ export const userService = {
     }
   },
 
-  // Find teacher by email
+  // Find teacher by email (supports case-insensitive fallback)
   async findTeacherByEmail(email: string): Promise<{ id: string; name: string } | null> {
     try {
       const teachersRef = collection(db, "teachers");
-      const q = query(teachersRef, where("email", "==", email), where("isDeleted", "==", false));
+      const trimmedEmail = (email || "").trim();
+      const lowerEmail = trimmedEmail.toLowerCase();
+      if (!lowerEmail) return null;
+
+      const q = query(teachersRef, where("email", "==", trimmedEmail), where("isDeleted", "==", false));
       const querySnapshot = await getDocs(q);
       if (!querySnapshot.empty) {
         const teacherDoc = querySnapshot.docs[0];
@@ -196,6 +201,32 @@ export const userService = {
           name: teacherDoc.data().name || "Guru"
         };
       }
+
+      if (lowerEmail !== trimmedEmail) {
+        const qLower = query(teachersRef, where("email", "==", lowerEmail), where("isDeleted", "==", false));
+        const lowerSnap = await getDocs(qLower);
+        if (!lowerSnap.empty) {
+          const teacherDoc = lowerSnap.docs[0];
+          return {
+            id: teacherDoc.id,
+            name: teacherDoc.data().name || "Guru"
+          };
+        }
+      }
+
+      const allTeachersSnap = await getDocs(teachersRef);
+      for (const docSnap of allTeachersSnap.docs) {
+        const data = docSnap.data();
+        if (data.isDeleted === true) continue;
+        const tEmail = typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
+        if (tEmail && tEmail === lowerEmail) {
+          return {
+            id: docSnap.id,
+            name: data.name || "Guru"
+          };
+        }
+      }
+
       return null;
     } catch (error) {
       console.error("Error finding teacher by email:", error);
@@ -400,6 +431,27 @@ export const userService = {
         updatedBy: operatorId
       });
 
+      // Safely sync teachers/{teacherId}.userId for this single linked record if empty or already matching
+      if (teacherId && teacherId.trim() !== "") {
+        try {
+          const teacherDocRef = doc(db, "teachers", teacherId.trim());
+          const teacherSnap = await getDoc(teacherDocRef);
+          if (teacherSnap.exists()) {
+            const existingTeacherUid =
+              typeof teacherSnap.data().userId === "string" ? teacherSnap.data().userId.trim() : "";
+            if (!existingTeacherUid || existingTeacherUid === targetUserId) {
+              await updateDoc(teacherDocRef, {
+                userId: targetUserId,
+                updatedAt: serverTimestamp(),
+                updatedBy: operatorId
+              });
+            }
+          }
+        } catch (syncErr) {
+          console.warn("Could not sync userId on teacher document during link:", syncErr);
+        }
+      }
+
       const actionText = teacherId ? `menghubungkan dengan guru ${teacherName}` : "memutuskan hubungan guru";
       await logActivity(
         operatorId,
@@ -524,6 +576,27 @@ export const userService = {
       };
 
       await setDoc(docRef, newUserData);
+
+      // Safely sync teachers/{teacherId}.userId for this newly created linked teacher record
+      if (teacherId && teacherId.trim() !== "") {
+        try {
+          const teacherDocRef = doc(db, "teachers", teacherId.trim());
+          const teacherSnap = await getDoc(teacherDocRef);
+          if (teacherSnap.exists()) {
+            const existingTeacherUid =
+              typeof teacherSnap.data().userId === "string" ? teacherSnap.data().userId.trim() : "";
+            if (!existingTeacherUid || existingTeacherUid === uid) {
+              await updateDoc(teacherDocRef, {
+                userId: uid,
+                updatedAt: serverTimestamp(),
+                updatedBy: operatorId
+              });
+            }
+          }
+        } catch (syncErr) {
+          console.warn("Could not sync userId on teacher document during createNewAccount:", syncErr);
+        }
+      }
 
       // Log activity
       await logActivity(

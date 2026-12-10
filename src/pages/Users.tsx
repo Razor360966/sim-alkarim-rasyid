@@ -45,6 +45,7 @@ const AVAILABLE_ROLES = [
   { id: "ketua yayasan", name: "Ketua Yayasan" },
   { id: "kepala sekolah", name: "Kepala Sekolah" },
   { id: "wakil kepala sekolah", name: "Wakil Kepala Sekolah" },
+  { id: "wakasis", name: "Wakasis (Kesiswaan)" },
   { id: "guru", name: "Guru" },
   { id: "guru halaqoh", name: "Guru Halaqoh" },
   { id: "musrif", name: "Musrif (Asrama)" },

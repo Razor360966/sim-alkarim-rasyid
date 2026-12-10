@@ -81,6 +81,8 @@ const ERaporLegerPage = lazyRetry(() => import("./pages/ERaporLegerPage"), "ERap
 const ERaporExecutiveDashboard = lazyRetry(() => import("./pages/ERaporExecutiveDashboard"), "ERaporExecutiveDashboard");
 const ERaporSettingsPage = lazyRetry(() => import("./pages/ERaporSettingsPage"), "ERaporSettingsPage");
 const GradeCompletenessMonitoring = lazyRetry(() => import("./pages/GradeCompletenessMonitoring"), "GradeCompletenessMonitoring");
+const ERaporExtracurricularPage = lazyRetry(() => import("./pages/ERaporExtracurricularPage"), "ERaporExtracurricularPage");
+const MusrifStudentDevelopmentPage = lazyRetry(() => import("./pages/MusrifStudentDevelopmentPage"), "MusrifStudentDevelopmentPage");
 const MidtermReportPage = lazyRetry(() => import("./pages/MidtermReport"), "MidtermReport");
 const HalaqohAttendanceRecapPage = lazyRetry(() => import("./pages/HalaqohAttendanceRecap"), "HalaqohAttendanceRecap");
 const AboutApp = lazyRetry(() => import("./pages/AboutApp"), "AboutApp");
@@ -179,6 +181,7 @@ export default function App() {
                         <Route path="teaching-journals" element={<TeachingJournals />} />
                         <Route path="my-schedule" element={<MySchedule />} />
                         <Route path="musrif-journals" element={<MusrifJournals />} />
+                        <Route path="perkembangan-santri" element={<MusrifStudentDevelopmentPage />} />
                         <Route path="mutabaah-harian" element={<MutabaahHarian />} />
                         <Route path="sdm-performance" element={<SdmPerformance />} />
                         <Route path="gtk-development" element={<GtkDevelopment />} />
@@ -230,6 +233,8 @@ export default function App() {
                           }
                         />
                         <Route path="e-rapor/leger" element={<ERaporLegerPage />} />
+                        <Route path="e-rapor/ekstrakurikuler" element={<ERaporExtracurricularPage />} />
+                        <Route path="e-rapor/perkembangan-santri" element={<Navigate to="/perkembangan-santri" replace />} />
                         <Route
                           path="rapor-tengah-semester"
                           element={

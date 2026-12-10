@@ -128,15 +128,29 @@ export interface ERaporPondokAssessment {
   updatedByRole?: string;
 }
 
+export type ERaporExtracurricularValidationStatus =
+  | "DRAFT"
+  | "MENUNGGU_VALIDASI"
+  | "TERVALIDASI"
+  | "PERLU_REVISI";
+
 export interface ERaporExtracurricular {
   id?: string;
   name: string; // e.g. "Pramuka", "Tahfidz", "Panahan", "Paskibra"
   pembinaId: string;
   pembinaName: string;
+  penanggungJawabId?: string;
+  penanggungJawabUid?: string;
+  penanggungJawabName?: string;
   category?: string;
+  description?: string;
   active: boolean;
   createdAt?: string;
   createdBy?: string;
+  createdByUid?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+  updatedByUid?: string;
 }
 
 export interface ERaporExtracurricularAssessment {
@@ -149,17 +163,86 @@ export interface ERaporExtracurricularAssessment {
   extracurricularName: string;
   pembinaId: string;
   pembinaName: string;
+  penanggungJawabUid?: string;
   studentId: string;
   studentName: string;
   studentNis?: string;
-  participationStatus: "Aktif" | "Cukup Aktif" | "Kurang Aktif";
-  progress: string; // Kemajuan siswa (mandatory)
-  notes?: string; // Catatan pembina
-  grade?: string; // e.g. "A / Sangat Baik", "B / Baik"
+  isParticipating?: boolean;
+  participationStatus: "Sangat Aktif" | "Aktif" | "Cukup Aktif" | "Cukup" | "Kurang Aktif" | "Kurang";
+  progress: string; // Kemajuan siswa / keterangan
+  notes?: string; // Catatan tambahan
+  grade?: string;
   status: ERaporAssessmentStatus;
+  validationStatus?: ERaporExtracurricularValidationStatus;
+  validationNotes?: string;
+  validatedBy?: string;
+  validatedByUid?: string;
+  validatedAt?: string;
+  submittedBy?: string;
+  submittedByUid?: string;
+  submittedAt?: string;
   createdAt?: string;
+  createdBy?: string;
+  createdByUid?: string;
   updatedAt?: string;
   updatedBy?: string;
+  updatedByUid?: string;
+}
+
+export interface ERaporHomeroomNote {
+  id?: string; // `${academicYearId}_${semesterId}_${classId}_${studentId}`
+  academicYearId: string;
+  semesterId: string;
+  classId: string;
+  className?: string;
+  studentId: string;
+  studentName: string;
+  studentNis?: string;
+  note: string;
+  createdAt?: string;
+  createdBy?: string;
+  createdByUid?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+  updatedByUid?: string;
+}
+
+export type MusrifDevelopmentCompleteness = "BELUM_DIISI" | "SEBAGIAN" | "LENGKAP";
+
+export interface MusrifQuranProgress {
+  tahfidzAchievement?: string;
+  tilawahLevel?: string;
+  description: string;
+}
+
+export interface MusrifAspectProgress {
+  description: string;
+}
+
+export interface MusrifStudentDevelopment {
+  id?: string; // `${academicYearId}_${semesterId}_${studentId}`
+  academicYearId: string;
+  semesterId: string;
+  classId: string;
+  className?: string;
+  gradeLevel?: string;
+  studentId: string;
+  studentName: string;
+  studentNis?: string;
+  studentNisn?: string;
+  quranProgress: MusrifQuranProgress;
+  dailyWorship: MusrifAspectProgress;
+  characterAndAttitude: MusrifAspectProgress;
+  completenessStatus: MusrifDevelopmentCompleteness;
+  filledAspectCount: number;
+  createdAt?: string;
+  createdBy?: string;
+  createdByUid?: string;
+  createdByName?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+  updatedByUid?: string;
+  updatedByName?: string;
 }
 
 export interface ERaporClassVerification {
@@ -255,6 +338,10 @@ export interface ERaporSettingsConfig {
   pesantrenReport?: ERaporPaperConfig;
   headmasterName?: string;
   headmasterSignatureUrl?: string;
+  pimpinanPondokName?: string;
+  pimpinanPondokTitle?: string;
+  pimpinanPondokNipNiy?: string;
+  pimpinanPondokSignatureUrl?: string;
   generalReportHeader?: ERaporReportHeaderConfig;
   pesantrenReportHeader?: ERaporReportHeaderConfig;
 

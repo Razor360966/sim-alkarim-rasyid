@@ -248,6 +248,76 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "assignmentId", "academicYearId", "semesterId", "subjectId", "classId", "isActive"]
+    },
+    "ERaporExtracurricular": {
+      "title": "ERaporExtracurricular",
+      "description": "Master data kegiatan ekstrakurikuler yang dikelola Wakasis beserta penugasan Penanggung Jawab",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "pembinaId": { "type": "string" },
+        "pembinaName": { "type": "string" },
+        "penanggungJawabId": { "type": "string" },
+        "penanggungJawabUid": { "type": "string" },
+        "penanggungJawabName": { "type": "string" },
+        "category": { "type": "string" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["name", "active"]
+    },
+    "ERaporExtracurricularAssessment": {
+      "title": "ERaporExtracurricularAssessment",
+      "description": "Penilaian dan status validasi keikutsertaan santri pada kegiatan ekstrakurikuler",
+      "type": "object",
+      "properties": {
+        "academicYearId": { "type": "string" },
+        "semesterId": { "type": "string" },
+        "classId": { "type": "string" },
+        "extracurricularId": { "type": "string" },
+        "extracurricularName": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "isParticipating": { "type": "boolean" },
+        "participationStatus": { "type": "string" },
+        "progress": { "type": "string" },
+        "validationStatus": { "type": "string", "enum": ["DRAFT", "MENUNGGU_VALIDASI", "TERVALIDASI", "PERLU_REVISI"] },
+        "status": { "type": "string", "enum": ["BELUM_LENGKAP", "LENGKAP"] }
+      },
+      "required": ["academicYearId", "semesterId", "extracurricularId", "studentId", "status"]
+    },
+    "ERaporHomeroomNote": {
+      "title": "ERaporHomeroomNote",
+      "description": "Catatan Wali Kelas per santri per semester pada Rapor Sekolah",
+      "type": "object",
+      "properties": {
+        "academicYearId": { "type": "string" },
+        "semesterId": { "type": "string" },
+        "classId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "note": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["academicYearId", "semesterId", "classId", "studentId", "note"]
+    },
+    "MusrifStudentDevelopment": {
+      "title": "MusrifStudentDevelopment",
+      "description": "Catatan perkembangan santri selama di pesantren oleh Musrif (maksimal 1 dokumen per santri per semester per tahun ajaran)",
+      "type": "object",
+      "properties": {
+        "academicYearId": { "type": "string" },
+        "semesterId": { "type": "string" },
+        "classId": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "quranProgress": { "type": "object" },
+        "dailyWorship": { "type": "object" },
+        "characterAndAttitude": { "type": "object" },
+        "completenessStatus": { "type": "string", "enum": ["BELUM_DIISI", "SEBAGIAN", "LENGKAP"] },
+        "filledAspectCount": { "type": "number" }
+      },
+      "required": ["academicYearId", "semesterId", "classId", "studentId", "completenessStatus"]
     }
   },
   "firestore": {
@@ -326,6 +396,22 @@
     "active_teacher_assignments": {
       "schema": "ActiveTeacherAssignmentPointer",
       "description": "Koleksi pointer penugasan guru pengampu aktif deterministik yang disinkronkan dari teacher_assignments"
+    },
+    "e_rapor_extracurriculars": {
+      "schema": "ERaporExtracurricular",
+      "description": "Master kegiatan ekstrakurikuler dan penugasan Penanggung Jawab oleh Wakasis"
+    },
+    "e_rapor_extracurricular_assessments": {
+      "schema": "ERaporExtracurricularAssessment",
+      "description": "Data keikutsertaan dan nilai ekstrakurikuler santri beserta status validasi Wakasis"
+    },
+    "e_rapor_homeroom_notes": {
+      "schema": "ERaporHomeroomNote",
+      "description": "Catatan Wali Kelas per santri per semester dan tahun ajaran"
+    },
+    "musrif_student_developments": {
+      "schema": "MusrifStudentDevelopment",
+      "description": "Perkembangan santri selama di pesantren oleh Musrif (Kemajuan Al-Qur'an, Ibadah Harian, Adab dan Sikap)"
     }
   }
 }

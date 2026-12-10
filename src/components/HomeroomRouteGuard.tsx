@@ -2,7 +2,7 @@ import React from "react";
 import { Link, Navigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { useHomeroomAssignment } from "../hooks/useHomeroomAssignment";
-import { isPrivilegedRaporRole } from "../utils/raporAccess";
+import { canAccessHomeroomRapor, isPrivilegedRaporRole } from "../utils/raporAccess";
 import { PageLoading } from "./PageLoading";
 import { ShieldAlert, BookOpen, LayoutDashboard } from "lucide-react";
 
@@ -63,7 +63,7 @@ export const HomeroomRouteGuard: React.FC<HomeroomRouteGuardProps> = ({
     return <PageLoading />;
   }
 
-  if (isHomeroomTeacher) {
+  if (canAccessHomeroomRapor(user, activeRole, isHomeroomTeacher)) {
     return <>{children}</>;
   }
 
