@@ -8,7 +8,7 @@ import {
   ERaporSettingsConfig,
   MusrifStudentDevelopment
 } from "../types/eRapor.types";
-import { getFaseFromGradeLevel, normalizeSemesterLabel } from "../utils/gradeLevelHelper";
+import { normalizeSemesterLabel } from "../utils/gradeLevelHelper";
 import { safeBiodataString } from "../utils/studentBiodata.utils";
 
 export interface SubjectWithScore {
@@ -60,8 +60,8 @@ interface ERaporPrintableProps {
 export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
   student,
   className,
-  gradeLevel,
-  fase,
+  gradeLevel: _gradeLevel,
+  fase: _fase,
   homeroomTeacherName,
   identity,
   academicYear,
@@ -100,25 +100,28 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
 
   const isPondokMode = reportType === "PONDOK";
 
-  const genHeader = printConfig?.generalReportHeader || {
-    institutionName: identity?.schoolName || "SMP ALKARIM RASYID",
-    subTitle: "Sekolah Menengah Pertama Alkarim Rasyid",
-    address: identity?.address || "Jl. Alkarim Rasyid No. 1",
-    phone: identity?.phone || "(021) 1234567",
-    email: identity?.email || "info@alkarimrasyid.sch.id",
-    website: identity?.website || "www.alkarimrasyid.sch.id"
-  };
+  const schoolInstitutionName =
+    printConfig?.generalReportHeader?.institutionName?.trim() ||
+    identity?.schoolName?.trim() ||
+    "SMP ALKARIM RASYID";
+  const schoolInstitutionAddress =
+    printConfig?.generalReportHeader?.address?.trim() ||
+    identity?.address?.trim() ||
+    "-";
 
-  const pesHeader = printConfig?.pesantrenReportHeader || {
-    institutionName: "PONDOK PESANTREN ALKARIM RASYID",
-    subTitle: "Madrasah Diniyah & Pengasuhan Kepesantrenan",
-    address: identity?.address || "Jl. Alkarim Rasyid No. 1",
-    phone: identity?.phone || "081234567890",
-    email: "pesantren@alkarimrasyid.sch.id",
-    website: identity?.website || "www.alkarimrasyid.sch.id"
-  };
+  const pondokInstitutionName =
+    printConfig?.pesantrenReportHeader?.institutionName?.trim() ||
+    "PONDOK PESANTREN ALKARIM RASYID";
+  const pondokInstitutionAddress =
+    printConfig?.pesantrenReportHeader?.address?.trim() ||
+    "-";
 
-  const activeHeader = isPondokMode ? pesHeader : genHeader;
+  const activeInstitutionName = isPondokMode
+    ? pondokInstitutionName
+    : schoolInstitutionName;
+  const activeInstitutionAddress = isPondokMode
+    ? pondokInstitutionAddress
+    : schoolInstitutionAddress;
 
   const activePaper = isPondokMode
     ? (printConfig?.pesantrenReport || { paperSize: "F4", orientation: "portrait" })
@@ -173,12 +176,10 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
 
   const resolvedStudentName = safeBiodataString(student.name) || "-";
   const resolvedNisn = safeBiodataString(student.nisn) || "-";
-  const resolvedNis = safeBiodataString(student.nis) || "-";
   const resolvedClassName =
     (className || safeBiodataString(student.className) || "-")
       .replace(/^Kelas\s+/i, "")
       .trim() || "-";
-  const resolvedFase = fase || getFaseFromGradeLevel(gradeLevel, resolvedClassName);
   const resolvedSemester = normalizeSemesterLabel(semester);
   const resolvedAcademicYear = (academicYear || "-").trim() || "-";
 
@@ -244,59 +245,40 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
       </div>
 
       {/* PRINTABLE SHEET */}
-      <div className="printable-rapor text-black font-serif p-8 bg-white max-w-4xl mx-auto border border-slate-300 print:border-none print:p-0">
-        {/* 1. KOP SURAT / HEADER RESMI */}
-        <div className="border-b-4 border-double border-black pb-4 mb-5 text-center print:break-inside-avoid">
-          <h2 className="text-xl font-bold uppercase tracking-wide">{activeHeader.institutionName}</h2>
-          <p className="text-xs font-sans text-slate-700 font-semibold">{activeHeader.subTitle}</p>
-          <p className="text-xs font-sans text-slate-700">{activeHeader.address}</p>
-          <p className="text-[10px] font-sans text-slate-600 italic mt-0.5">
-            Telp: {activeHeader.phone || "-"} | Email: {activeHeader.email || "-"} | Website: {activeHeader.website || "-"}
-          </p>
-        </div>
-
-        {/* 2. JUDUL RAPOR */}
-        <div className="text-center mb-5 print:break-inside-avoid">
-          <h1 className="text-base font-extrabold tracking-wider uppercase underline">
-            {isPondokMode
-              ? "LAPORAN HASIL BELAJAR KEPESANTRENAN (RAPOR PONDOK)"
-              : "LAPORAN HASIL BELAJAR PESERTA DIDIK (RAPOR SEKOLAH)"}
-          </h1>
-          <p className="text-xs font-semibold mt-1 font-sans">
-            Tahun Pelajaran {resolvedAcademicYear} – Semester {resolvedSemester}
-          </p>
-        </div>
-
-        {/* 3. IDENTITAS PESERTA DIDIK */}
-        <div className="mb-5 border border-black font-sans print:break-inside-avoid">
-          <div className="bg-slate-100 border-b border-black px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-900">
-            IDENTITAS PESERTA DIDIK
-          </div>
-          <table className="w-full text-xs border-collapse">
+      <div className="printable-rapor text-black font-sans p-8 bg-white max-w-4xl mx-auto border border-slate-300 print:border-none print:p-0">
+        {/* IDENTITAS PESERTA DIDIK (FORMAT RINGKAS TANPA KOP) */}
+        <div className="mb-5 print:break-inside-avoid">
+          <table className="w-full text-xs border-collapse font-sans">
             <tbody>
               <tr>
-                <td className="py-1.5 pl-3 pr-2 w-[23%] font-medium text-slate-700 align-top">Nama Peserta Didik</td>
-                <td className="py-1.5 px-1 w-3 font-medium text-slate-700 align-top">:</td>
-                <td className="py-1.5 pr-4 w-[35%] font-bold text-slate-900 uppercase align-top">{resolvedStudentName}</td>
-                <td className="py-1.5 pl-2 pr-2 w-[17%] font-medium text-slate-700 align-top">Kelas</td>
-                <td className="py-1.5 px-1 w-3 font-medium text-slate-700 align-top">:</td>
-                <td className="py-1.5 pr-3 font-bold text-slate-900 align-top">{resolvedClassName}</td>
+                <td className="py-0.5 pr-2 w-[19%] whitespace-nowrap font-medium text-slate-800 align-top">Nama Peserta Didik</td>
+                <td className="py-0.5 px-1 w-[2%] font-medium text-slate-800 align-top">:</td>
+                <td className="py-0.5 pr-5 w-[42%] font-bold text-slate-900 uppercase align-top">{resolvedStudentName}</td>
+                <td className="py-0.5 pr-2 w-[16%] whitespace-nowrap font-medium text-slate-800 align-top">Kelas</td>
+                <td className="py-0.5 px-1 w-[2%] font-medium text-slate-800 align-top">:</td>
+                <td className="py-0.5 w-[19%] font-semibold text-slate-900 align-top">{resolvedClassName}</td>
               </tr>
               <tr>
-                <td className="py-1.5 pl-3 pr-2 font-medium text-slate-700 align-top">NIS / NISN</td>
-                <td className="py-1.5 px-1 font-medium text-slate-700 align-top">:</td>
-                <td className="py-1.5 pr-4 font-semibold text-slate-900 align-top">{resolvedNis} / {resolvedNisn}</td>
-                <td className="py-1.5 pl-2 pr-2 font-medium text-slate-700 align-top">Fase</td>
-                <td className="py-1.5 px-1 font-medium text-slate-700 align-top">:</td>
-                <td className="py-1.5 pr-3 font-bold text-slate-900 align-top">{resolvedFase}</td>
+                <td className="py-0.5 pr-2 whitespace-nowrap font-medium text-slate-800 align-top">NISN</td>
+                <td className="py-0.5 px-1 font-medium text-slate-800 align-top">:</td>
+                <td className="py-0.5 pr-5 font-semibold text-slate-900 align-top">{resolvedNisn}</td>
+                <td className="py-0.5 pr-2 whitespace-nowrap font-medium text-slate-800 align-top">Semester</td>
+                <td className="py-0.5 px-1 font-medium text-slate-800 align-top">:</td>
+                <td className="py-0.5 font-semibold text-slate-900 align-top">{resolvedSemester}</td>
               </tr>
               <tr>
-                <td className="py-1.5 pl-3 pr-2 font-medium text-slate-700 align-top">Semester</td>
-                <td className="py-1.5 px-1 font-medium text-slate-700 align-top">:</td>
-                <td className="py-1.5 pr-4 font-semibold text-slate-900 align-top">{resolvedSemester}</td>
-                <td className="py-1.5 pl-2 pr-2 font-medium text-slate-700 align-top">Tahun Pelajaran</td>
-                <td className="py-1.5 px-1 font-medium text-slate-700 align-top">:</td>
-                <td className="py-1.5 pr-3 font-semibold text-slate-900 align-top">{resolvedAcademicYear}</td>
+                <td className="py-0.5 pr-2 whitespace-nowrap font-medium text-slate-800 align-top">Nama Lembaga</td>
+                <td className="py-0.5 px-1 font-medium text-slate-800 align-top">:</td>
+                <td className="py-0.5 pr-5 font-semibold text-slate-900 align-top">{activeInstitutionName}</td>
+                <td className="py-0.5 pr-2 whitespace-nowrap font-medium text-slate-800 align-top">Tahun Pelajaran</td>
+                <td className="py-0.5 px-1 font-medium text-slate-800 align-top">:</td>
+                <td className="py-0.5 font-semibold text-slate-900 align-top">{resolvedAcademicYear}</td>
+              </tr>
+              <tr>
+                <td className="py-0.5 pr-2 whitespace-nowrap font-medium text-slate-800 align-top">Alamat</td>
+                <td className="py-0.5 px-1 font-medium text-slate-800 align-top">:</td>
+                <td className="py-0.5 pr-5 text-slate-900 leading-snug align-top">{activeInstitutionAddress}</td>
+                <td className="py-0.5" colSpan={3}></td>
               </tr>
             </tbody>
           </table>
@@ -627,64 +609,54 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
               </table>
             </div>
 
-            {/* C. TANDA TANGAN RAPOR PONDOK (MEMPERTAHANKAN PENANDATANGAN LAMA + PIMPINAN PONDOK) */}
-            <div className="pt-4 border-t border-slate-300 text-xs font-sans space-y-6 print:break-inside-avoid">
-              <div className="grid grid-cols-2 gap-8 text-center">
-                <div>
-                  <p>Mengetahui,</p>
-                  <p className="font-semibold mb-14">Orang Tua / Wali Santri</p>
-                  <p className="border-b border-black w-44 mx-auto mb-1"></p>
-                  <p className="text-[10px] text-slate-500">(Tanda Tangan & Nama Terang)</p>
-                </div>
-
-                <div>
-                  <p>Solok, {printDate}</p>
-                  <p className="font-semibold mb-14">Wali Kelas {resolvedClassName}</p>
-                  <p className="font-bold underline">{homeroomTeacherName || "Wali Kelas"}</p>
-                  <p className="text-[10px] text-slate-500">NIY. -</p>
-                </div>
+            {/* C. TANDA TANGAN RAPOR PONDOK (3 KOLOM SEJAJAR: ORANG TUA, KEPALA MADRASAH, PIMPINAN PONDOK) */}
+            <div className="grid grid-cols-3 gap-4 text-center text-xs font-sans pt-4 border-t border-slate-300 print:break-inside-avoid">
+              <div>
+                <p>Mengetahui,</p>
+                <p className="font-semibold mb-2">Orang Tua</p>
+                <div className="h-14 my-1"></div>
+                <p className="border-b border-black w-36 mx-auto mb-1"></p>
+                <p className="text-[10px] text-slate-500">(Tanda Tangan & Nama Terang)</p>
               </div>
 
-              <div className="grid grid-cols-2 gap-8 text-center pt-2">
-                <div>
-                  <p>Mengetahui,</p>
-                  <p className="font-semibold mb-2">Kepala Sekolah</p>
-                  {headmasterSignatureUrl ? (
-                    <div className="h-14 flex items-center justify-center my-1">
-                      <img
-                        src={headmasterSignatureUrl}
-                        alt="Tanda Tangan Kepala Sekolah"
-                        className="max-h-14 object-contain"
-                      />
-                    </div>
-                  ) : (
-                    <div className="h-14"></div>
-                  )}
-                  <p className="font-bold underline">{headmasterName}</p>
-                  <p className="text-[10px] text-slate-500">{headmasterNipNiy}</p>
-                </div>
+              <div>
+                <p>Mengetahui,</p>
+                <p className="font-semibold mb-2">Kepala Madrasah</p>
+                {headmasterSignatureUrl ? (
+                  <div className="h-14 flex items-center justify-center my-1">
+                    <img
+                      src={headmasterSignatureUrl}
+                      alt="Tanda Tangan Kepala Madrasah"
+                      className="max-h-14 object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="h-14 my-1"></div>
+                )}
+                <p className="font-bold underline">{headmasterName}</p>
+                <p className="text-[10px] text-slate-500">{headmasterNipNiy}</p>
+              </div>
 
-                <div>
-                  <p>Mengesahkan,</p>
-                  <p className="font-semibold mb-2">{pimpinanPondokTitle}</p>
-                  {pimpinanPondokSignatureUrl ? (
-                    <div className="h-14 flex items-center justify-center my-1">
-                      <img
-                        src={pimpinanPondokSignatureUrl}
-                        alt={`Tanda Tangan ${pimpinanPondokTitle}`}
-                        className="max-h-14 object-contain"
-                      />
-                    </div>
-                  ) : (
-                    <div className="h-14"></div>
-                  )}
-                  <p className="font-bold underline">
-                    {pimpinanPondokName || "........................................"}
-                  </p>
-                  <p className="text-[10px] text-slate-500">
-                    {pimpinanPondokNipNiy || "NIY. -"}
-                  </p>
-                </div>
+              <div>
+                <p>Mengesahkan,</p>
+                <p className="font-semibold mb-2">{pimpinanPondokTitle}</p>
+                {pimpinanPondokSignatureUrl ? (
+                  <div className="h-14 flex items-center justify-center my-1">
+                    <img
+                      src={pimpinanPondokSignatureUrl}
+                      alt={`Tanda Tangan ${pimpinanPondokTitle}`}
+                      className="max-h-14 object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="h-14 my-1"></div>
+                )}
+                <p className="font-bold underline">
+                  {pimpinanPondokName || "........................................"}
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  {pimpinanPondokNipNiy || "NIY. -"}
+                </p>
               </div>
             </div>
           </>
