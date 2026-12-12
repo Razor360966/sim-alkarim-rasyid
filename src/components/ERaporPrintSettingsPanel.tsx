@@ -235,7 +235,10 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
   }
 
   const genPaper = config.generalReport || { paperSize: "A4", orientation: "portrait" };
-  const pesPaper = config.pesantrenReport || { paperSize: "F4", orientation: "portrait" };
+  const pesPaper = {
+    ...(config.pesantrenReport || { paperSize: "A4", orientation: "portrait" }),
+    paperSize: "A4" as const
+  };
   const genHeader = config.generalReportHeader || DEFAULT_RAPOR_SETTINGS.generalReportHeader!;
   const pesHeader = config.pesantrenReportHeader || DEFAULT_RAPOR_SETTINGS.pesantrenReportHeader!;
 
@@ -527,31 +530,27 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <span className="text-[11px] text-slate-500 block mb-1 font-semibold">Ukuran Kertas</span>
+                <span className="text-[11px] text-slate-500 block mb-1 font-semibold">Ukuran Kertas (Standar)</span>
                 <div className="flex gap-2">
-                  {(["A4", "F4"] as const).map((size) => (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() =>
-                        setConfig((prev) => ({
-                          ...prev,
-                          pesantrenReport: {
-                            ...(prev.pesantrenReport || { paperSize: "F4", orientation: "portrait" }),
-                            paperSize: size
-                          }
-                        }))
-                      }
-                      className={`flex-1 py-2 text-xs font-bold rounded-xl border transition-all ${
-                        pesPaper.paperSize === size
-                          ? "bg-amber-600 text-white border-amber-600 shadow-sm"
-                          : "bg-slate-50 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 hover:bg-slate-100"
-                      }`}
-                    >
-                      {size}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        pesantrenReport: {
+                          ...(prev.pesantrenReport || { paperSize: "A4", orientation: "portrait" }),
+                          paperSize: "A4"
+                        }
+                      }))
+                    }
+                    className="flex-1 py-2 text-xs font-bold rounded-xl border transition-all bg-amber-600 text-white border-amber-600 shadow-sm"
+                  >
+                    A4 (210 × 297 mm)
+                  </button>
                 </div>
+                <p className="text-[10px] text-slate-500 dark:text-zinc-400 mt-1">
+                  Diselaraskan standar A4 untuk pratinjau, cetak langsung 100%, dan unduh PDF.
+                </p>
               </div>
 
               <div>
@@ -565,7 +564,8 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
                         setConfig((prev) => ({
                           ...prev,
                           pesantrenReport: {
-                            ...(prev.pesantrenReport || { paperSize: "F4", orientation: "portrait" }),
+                            ...(prev.pesantrenReport || { paperSize: "A4", orientation: "portrait" }),
+                            paperSize: "A4",
                             orientation: ori
                           }
                         }))
@@ -970,9 +970,9 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
         createPortal(
           <div
             id="erapor-print-portal-root"
-            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-start justify-center p-4 overflow-y-auto"
           >
-            <div className="bg-white dark:bg-zinc-900 rounded-2xl max-w-4xl w-full p-6 border border-slate-200 dark:border-zinc-800 shadow-2xl my-8 max-h-[90vh] flex flex-col">
+            <div className="erapor-print-modal-card bg-white dark:bg-zinc-900 rounded-2xl max-w-4xl w-full p-6 border border-slate-200 dark:border-zinc-800 shadow-2xl my-4 max-h-[92vh] flex flex-col">
               <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-zinc-800 mb-4 print:hidden">
                 <div>
                   <h3 className="text-base font-bold text-slate-800 dark:text-zinc-100 flex items-center gap-2">

@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
@@ -18,8 +17,16 @@ import {
   ERaporHomeroomNote
 } from "../types/eRapor.types";
 import { homeroomNotesService } from "../services/homeroomNotes.service";
-import { ERaporPrintable } from "../components/ERaporPrintable";
-import { resolveCanonicalTeacherId } from "../services/homeroom.service";
+import {
+  ERaporPrintPreviewModal,
+  ERaporPreviewReportEntry
+} from "../components/ERaporPrintPreviewModal";
+import {
+  RaporPrintScope,
+  RaporType,
+  resolveScopedStudents
+} from "../utils/raporPrintScopeHelper";
+import { resolveTeacherIdentityProfile } from "../services/homeroom.service";
 import { isPrivilegedRaporRole, resolveAuthorizedRaporClasses } from "../utils/raporAccess";
 import { formatFirestoreErrorMessage } from "../utils/firestoreError";
 import {
@@ -36,6 +43,8 @@ import {
   X,
   FileText,
   User,
+  Users,
+  Eye,
   BookOpen,
   MessageSquare,
   Save,
@@ -51,6 +60,7 @@ export default function ERaporHomeroomView() {
   const [semesters, setSemesters] = useState<Semester[]>([]);
   const [allMasterClasses, setAllMasterClasses] = useState<Class[]>([]);
   const [canonicalTeacherId, setCanonicalTeacherId] = useState<string | null>(null);
+  const [extraCandidateIds, setExtraCandidateIds] = useState<string[]>([]);
   const [isMasterLoaded, setIsMasterLoaded] = useState<boolean>(false);
 
   const [selectedAcademicYearId, setSelectedAcademicYearId] = useState<string>("");
@@ -80,10 +90,21 @@ export default function ERaporHomeroomView() {
   const [isSavingAllNotes, setIsSavingAllNotes] = useState<boolean>(false);
   const [notesError, setNotesError] = useState<string | null>(null);
 
-  // Print Modal State
-  const [selectedStudentForPrint, setSelectedStudentForPrint] = useState<Student | null>(null);
-  const [printReportType, setPrintReportType] = useState<"UMUM" | "PONDOK">("UMUM");
-  const [printData, setPrintData] = useState<any>(null);
+  // Unified Preview, Print & PDF Workflow State
+  const [printReportType, setPrintReportType] = useState<RaporType>("UMUM");
+  const [printScope, setPrintScope] = useState<RaporPrintScope>("ALL");
+  const [selectedPrintStudentId, setSelectedPrintStudentId] = useState<string>("");
+  const [isPreviewModalOpen, setIsPreviewModalOpen] = useState<boolean>(false);
+  const [previewReportTypeSnapshot, setPreviewReportTypeSnapshot] = useState<RaporType>("UMUM");
+  const [previewScopeSnapshot, setPreviewScopeSnapshot] = useState<RaporPrintScope>("ALL");
+  const [previewReports, setPreviewReports] = useState<ERaporPreviewReportEntry[]>([]);
+  const [previewLoadFailures, setPreviewLoadFailures] = useState<
+    Array<{ studentId: string; studentName: string; reason: string }>
+  >([]);
+  const [previewLoadProgress, setPreviewLoadProgress] = useState<{
+    loaded: number;
+    total: number;
+  } | null>(null);
   const [isPrintLoading, setIsPrintLoading] = useState<boolean>(false);
 
   const isPrivilegedUser = useMemo(
@@ -96,17 +117,18 @@ export default function ERaporHomeroomView() {
     async function loadFilters() {
       setMasterError(null);
       try {
-        const [years, sems, allClasses, resolvedTid] = await Promise.all([
+        const [years, sems, allClasses, identityProfile] = await Promise.all([
           academicYearService.getAcademicYears(),
           semesterService.getSemesters(),
           classService.getClasses(),
-          resolveCanonicalTeacherId(user)
+          resolveTeacherIdentityProfile(user)
         ]);
 
         setAcademicYears(years);
         setSemesters(sems);
         setAllMasterClasses(allClasses);
-        setCanonicalTeacherId(resolvedTid);
+        setCanonicalTeacherId(identityProfile.canonicalTeacherId);
+        setExtraCandidateIds(identityProfile.extraCandidateIds);
 
         const activeYr = years.find((y) => y.isActive) || years[0];
         const activeSem = sems.find((s) => s.isActive) || sems[0];
@@ -135,9 +157,19 @@ export default function ERaporHomeroomView() {
       activeRole,
       allClasses: allMasterClasses,
       targetAcademicYear: targetYr,
-      canonicalTeacherId
+      canonicalTeacherId,
+      extraCandidateIds
     }).allowedClasses;
-  }, [isMasterLoaded, academicYears, selectedAcademicYearId, user, activeRole, allMasterClasses, canonicalTeacherId]);
+  }, [
+    isMasterLoaded,
+    academicYears,
+    selectedAcademicYearId,
+    user,
+    activeRole,
+    allMasterClasses,
+    canonicalTeacherId,
+    extraCandidateIds
+  ]);
 
   useEffect(() => {
     if (!isMasterLoaded) return;
@@ -226,6 +258,10 @@ export default function ERaporHomeroomView() {
   // Run Completeness Validation Check
   const handleCheckCompleteness = async () => {
     if (!selectedClassId) return;
+    if (!isPrivilegedUser && !classes.some((c) => c.id === selectedClassId)) {
+      toast("Akses Ditolak: Anda hanya berwenang memeriksa kelengkapan kelas binaan Anda.", "error");
+      return;
+    }
     setIsVerifying(true);
     setUncompletedBreakdown([]);
     try {
@@ -235,7 +271,7 @@ export default function ERaporHomeroomView() {
         selectedSemesterId,
         selectedClassId,
         selectedClassObj?.name || "Kelas",
-        user?.uid || "",
+        canonicalTeacherId || user?.uid || "",
         user?.name || "Wali Kelas",
         "TERVERIFIKASI",
         "",
@@ -260,6 +296,11 @@ export default function ERaporHomeroomView() {
 
   // Perform Lock or Verification
   const handleLockClass = async (targetStatus: "TERVERIFIKASI" | "LOCKED") => {
+    if (!selectedClassId) return;
+    if (!isPrivilegedUser && !classes.some((c) => c.id === selectedClassId)) {
+      toast("Akses Ditolak: Anda hanya berwenang memverifikasi kelas binaan Anda.", "error");
+      return;
+    }
     setIsVerifying(true);
     try {
       const selectedClassObj = classes.find((c) => c.id === selectedClassId);
@@ -268,7 +309,7 @@ export default function ERaporHomeroomView() {
         selectedSemesterId,
         selectedClassId,
         selectedClassObj?.name || "Kelas",
-        user?.uid || "",
+        canonicalTeacherId || user?.uid || "",
         user?.name || "Wali Kelas",
         targetStatus,
         `Disahkan oleh ${user?.name || "Wali Kelas"} pada ${new Date().toLocaleDateString("id-ID")}`
@@ -299,6 +340,11 @@ export default function ERaporHomeroomView() {
 
   // Unlock / Reopen class back to DRAFT
   const handleUnlockClass = async () => {
+    if (!selectedClassId) return;
+    if (!isPrivilegedUser && !classes.some((c) => c.id === selectedClassId)) {
+      toast("Akses Ditolak: Anda hanya berwenang membuka verifikasi kelas binaan Anda.", "error");
+      return;
+    }
     if (!window.confirm("Apakah Anda yakin ingin membuka status verifikasi kelas ini kembali menjadi DRAFT? Guru mata pelajaran akan dapat mengubah nilai kembali.")) {
       return;
     }
@@ -308,7 +354,7 @@ export default function ERaporHomeroomView() {
         selectedAcademicYearId,
         selectedSemesterId,
         selectedClassId,
-        user?.uid || "",
+        canonicalTeacherId || user?.uid || "",
         user?.name || "Wali Kelas",
         `Dibuka kembali oleh ${user?.name || "Wali Kelas"} pada ${new Date().toLocaleDateString("id-ID")}`
       );
@@ -415,57 +461,106 @@ export default function ERaporHomeroomView() {
     }
   };
 
-  // Open Student Report Card Print Preview
-  const handleOpenPrintPreview = async (st: Student, initialType: "UMUM" | "PONDOK" = "UMUM") => {
+  // Reset selected student whenever active class changes so students never leak across classes
+  useEffect(() => {
+    setSelectedPrintStudentId("");
+    setIsPreviewModalOpen(false);
+    setPreviewReports([]);
+    setPreviewLoadFailures([]);
+  }, [selectedClassId]);
+
+  // Unified Report Preview Loader (Single Source of Truth for Preview, Direct Print, and PDF)
+  const handleOpenUnifiedPreview = async (overrides?: {
+    reportType?: RaporType;
+    scope?: RaporPrintScope;
+    studentId?: string;
+  }) => {
     if (!isPrivilegedUser && !classes.some((c) => c.id === selectedClassId)) {
       toast("Anda tidak memiliki akses untuk mencetak rapor kelas ini.", "error");
       return;
     }
-    setPrintReportType(initialType);
-    setSelectedStudentForPrint(st);
-    setPrintData(null);
+
+    const effectiveType: RaporType = overrides?.reportType || printReportType;
+    const effectiveScope: RaporPrintScope = overrides?.scope || printScope;
+    const effectiveStudentId =
+      overrides?.studentId !== undefined ? overrides.studentId : selectedPrintStudentId;
+
+    const scoped = resolveScopedStudents(
+      students,
+      selectedClassId,
+      effectiveScope,
+      effectiveStudentId
+    );
+    if (scoped.error || scoped.students.length === 0) {
+      toast(scoped.error || "Tidak ada siswa yang dapat ditampilkan pada pratinjau.", "error");
+      return;
+    }
+
+    setPreviewReportTypeSnapshot(effectiveType);
+    setPreviewScopeSnapshot(effectiveScope);
+    setPreviewReports([]);
+    setPreviewLoadFailures([]);
+    setPreviewLoadProgress({ loaded: 0, total: scoped.students.length });
+    setIsPreviewModalOpen(true);
     setIsPrintLoading(true);
+
     try {
       const currentYearObj = academicYears.find((y) => y.id === selectedAcademicYearId);
       const currentSemObj = semesters.find((s) => s.id === selectedSemesterId);
       const currentClassObj = classes.find((c) => c.id === selectedClassId);
+      const academicYearLabel = currentYearObj?.year || currentYearObj?.name || "2025/2026";
+      const semesterLabel = normalizeSemesterLabel(currentSemObj);
 
-      const [rData, printSettingsConfig] = await Promise.all([
-        eRaporService.getReportCardDataForStudent(
-          selectedAcademicYearId,
-          selectedSemesterId,
-          selectedClassId,
-          st.id!
-        ),
-        eRaporService.getSettings()
-      ]);
+      const compiled = await eRaporService.getReportCardDataForClass(
+        selectedAcademicYearId,
+        selectedSemesterId,
+        selectedClassId,
+        scoped.students,
+        {
+          reportType: effectiveType,
+          onProgress: (loaded, total) => {
+            setPreviewLoadProgress({ loaded, total });
+          }
+        }
+      );
 
-      setPrintData({
-        ...rData,
-        gradeLevel: rData.gradeLevel || currentClassObj?.gradeLevel || "",
-        academicYear: currentYearObj?.year || currentYearObj?.name || "2025/2026",
-        semester: normalizeSemesterLabel(currentSemObj),
-        printConfig: printSettingsConfig
-      });
+      const enrichedReports: ERaporPreviewReportEntry[] = compiled.reports.map((entry) => ({
+        ...entry,
+        gradeLevel: entry.gradeLevel || currentClassObj?.gradeLevel || "",
+        academicYear: academicYearLabel,
+        semester: semesterLabel,
+        printConfig: compiled.printConfig
+      }));
+
+      setPreviewReports(enrichedReports);
+      setPreviewLoadFailures(compiled.failures);
+
+      if (compiled.failures.length > 0) {
+        toast(
+          `${compiled.failures.length} data rapor santri gagal dimuat. Periksa rincian pada pratinjau.`,
+          "info"
+        );
+      }
     } catch (e: any) {
-      console.error("Error generating report card data:", e);
-      toast(e?.message || "Gagal menyiapkan data cetak rapor.", "error");
+      console.error("Error generating unified report card preview:", e);
+      toast(e?.message || "Gagal menyiapkan pratinjau rapor.", "error");
     } finally {
       setIsPrintLoading(false);
+      setPreviewLoadProgress(null);
     }
   };
 
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    if (selectedStudentForPrint) {
-      document.body.classList.add("erapor-print-portal-open");
-    } else {
-      document.body.classList.remove("erapor-print-portal-open");
-    }
-    return () => {
-      document.body.classList.remove("erapor-print-portal-open");
-    };
-  }, [selectedStudentForPrint]);
+  // Individual Student Card Shortcut -> opens the exact same unified preview in SINGLE scope
+  const handleOpenPrintPreview = async (st: Student, initialType: RaporType = "UMUM") => {
+    setPrintReportType(initialType);
+    setPrintScope("SINGLE");
+    setSelectedPrintStudentId(st.id || "");
+    await handleOpenUnifiedPreview({
+      reportType: initialType,
+      scope: "SINGLE",
+      studentId: st.id || ""
+    });
+  };
 
   // Process Grade Change Request Approval
   const handleProcessRequest = async (reqId: string, status: "APPROVED" | "REJECTED") => {
@@ -962,9 +1057,158 @@ export default function ERaporHomeroomView() {
         </div>
       )}
 
-      {/* Tab 3: Print Report Cards */}
+      {/* Tab 3: Print & PDF Report Cards */}
       {activeTab === "print" && (
-        <div className="space-y-4">
+        <div className="space-y-5">
+          {/* Unified Preview-First Control Panel: Report Type -> Class -> Scope -> Preview -> Print / PDF */}
+          <div className="bg-white dark:bg-zinc-900 p-5 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100 flex items-center gap-2">
+                  <Printer className="w-4 h-4 text-emerald-600" />
+                  Pratinjau, Cetak Langsung & Unduh PDF Rapor
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                  Pilih jenis rapor, kelas, dan cakupan siswa, lalu buka <strong>Pratinjau Rapor</strong> sebelum mencetak langsung atau mengunduh PDF.
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-[11px] font-semibold text-slate-600 dark:text-zinc-300 self-start sm:self-center">
+                {students.length} Santri Aktif di {selectedClassObj?.name || "Kelas"}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {/* 1. Jenis Rapor */}
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-zinc-400 block">
+                  1. Jenis Rapor
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPrintReportType("UMUM")}
+                    className={`px-3 py-2 text-xs font-bold rounded-xl border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      printReportType === "UMUM"
+                        ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                        : "bg-slate-50 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    Rapor Umum
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintReportType("PONDOK")}
+                    className={`px-3 py-2 text-xs font-bold rounded-xl border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      printReportType === "PONDOK"
+                        ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                        : "bg-slate-50 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <Building2 className="w-3.5 h-3.5 shrink-0" />
+                    Rapor Pondok
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Cakupan Siswa */}
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-zinc-400 block">
+                  2. Cakupan Siswa
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrintScope("ALL");
+                      setSelectedPrintStudentId("");
+                    }}
+                    className={`px-3 py-2 text-xs font-bold rounded-xl border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      printScope === "ALL"
+                        ? "bg-slate-900 text-white border-slate-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100 shadow-xs"
+                        : "bg-slate-50 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    Semua Siswa
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintScope("SINGLE")}
+                    className={`px-3 py-2 text-xs font-bold rounded-xl border transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                      printScope === "SINGLE"
+                        ? "bg-slate-900 text-white border-slate-900 dark:bg-zinc-100 dark:text-zinc-900 dark:border-zinc-100 shadow-xs"
+                        : "bg-slate-50 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <User className="w-3.5 h-3.5 shrink-0" />
+                    Satu Siswa
+                  </button>
+                </div>
+              </div>
+
+              {/* 3. Target Siswa / Info Jumlah */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="erapor-single-student-select"
+                  className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-zinc-400 block"
+                >
+                  {printScope === "SINGLE" ? "3. Pilih Siswa" : "3. Ringkasan Cakupan"}
+                </label>
+                {printScope === "SINGLE" ? (
+                  <select
+                    id="erapor-single-student-select"
+                    value={selectedPrintStudentId}
+                    onChange={(e) => setSelectedPrintStudentId(e.target.value)}
+                    disabled={students.length === 0}
+                    className="w-full text-xs px-3 py-2 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-semibold text-slate-800 dark:text-zinc-100"
+                  >
+                    <option value="">-- Pilih satu santri --</option>
+                    {students.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.name} {st.nisn ? `(NISN: ${st.nisn})` : st.nis ? `(NIS: ${st.nis})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                    <Users className="w-4 h-4 shrink-0" />
+                    <span>
+                      Semua Siswa ({students.length} santri kelas {selectedClassObj?.name || "-"})
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-zinc-800">
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                {printScope === "ALL"
+                  ? `Menampilkan pratinjau seluruh ${students.length} santri kelas ${selectedClassObj?.name || "-"} sebelum Cetak Langsung atau Unduh PDF gabungan.`
+                  : selectedPrintStudentId
+                  ? "Siap menampilkan pratinjau satu santri sebelum Cetak Langsung atau Unduh PDF."
+                  : "Pilih satu santri terlebih dahulu untuk mengaktifkan Pratinjau Rapor."}
+              </p>
+
+              <button
+                type="button"
+                onClick={() => handleOpenUnifiedPreview()}
+                disabled={
+                  isLoading ||
+                  isPrintLoading ||
+                  Boolean(classLoadError) ||
+                  students.length === 0 ||
+                  (printScope === "SINGLE" && !selectedPrintStudentId)
+                }
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer shrink-0"
+              >
+                <Eye className="w-4 h-4" />
+                Pratinjau Rapor
+              </button>
+            </div>
+          </div>
+
+          {/* Quick Individual Student Cards */}
           <div className="flex items-center justify-between gap-4 bg-white dark:bg-zinc-900 p-4 rounded-xl border border-slate-200 dark:border-zinc-800">
             <div className="relative flex-1 max-w-sm">
               <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
@@ -1012,14 +1256,16 @@ export default function ERaporHomeroomView() {
 
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <button
+                      type="button"
                       onClick={() => handleOpenPrintPreview(st, "UMUM")}
-                      className="px-2.5 py-2 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-all flex items-center justify-center gap-1.5"
+                      className="px-2.5 py-2 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <FileText className="w-3.5 h-3.5" /> Rapor Sekolah
+                      <FileText className="w-3.5 h-3.5" /> Rapor Umum
                     </button>
                     <button
+                      type="button"
                       onClick={() => handleOpenPrintPreview(st, "PONDOK")}
-                      className="px-2.5 py-2 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-all flex items-center justify-center gap-1.5"
+                      className="px-2.5 py-2 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Building2 className="w-3.5 h-3.5" /> Rapor Pondok
                     </button>
@@ -1069,84 +1315,27 @@ export default function ERaporHomeroomView() {
         </div>
       )}
 
-      {/* Printable Report Modal rendered in isolated print portal */}
-      {selectedStudentForPrint &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            id="erapor-print-portal-root"
-            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
-          >
-            <div className="bg-white dark:bg-zinc-900 rounded-2xl max-w-4xl w-full p-6 shadow-2xl border border-slate-200 dark:border-zinc-800 space-y-4 my-8 print:space-y-0">
-              <div className="flex items-center justify-between border-b border-slate-200 dark:border-zinc-800 pb-4 print:hidden">
-                <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100 flex items-center gap-2">
-                  <Printer className="w-5 h-5 text-emerald-500" /> Pratinjau{" "}
-                  {printReportType === "PONDOK" ? "Rapor Pondok" : "Rapor Sekolah"} –{" "}
-                  {selectedStudentForPrint.name}
-                </h3>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => window.print()}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl text-xs flex items-center gap-1.5 shadow-md"
-                  >
-                    <Printer className="w-4 h-4" /> Cetak{" "}
-                    {printReportType === "PONDOK" ? "Rapor Pondok" : "Rapor Sekolah"} (PDF)
-                  </button>
-                  <button
-                    onClick={() => setSelectedStudentForPrint(null)}
-                    className="px-3 py-2 bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 font-semibold rounded-xl text-xs"
-                  >
-                    Tutup
-                  </button>
-                </div>
-              </div>
-
-              {printReportType === "UMUM" && printData?.unvalidatedExtracurriculars?.length > 0 && (
-                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2 print:hidden">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <div>
-                    <strong>Ekstrakurikuler Belum Divalidasi Wakasis:</strong>{" "}
-                    {printData.unvalidatedExtracurriculars
-                      .map((u: any) => `${u.extracurricularName} (${u.validationStatus || "DRAFT"})`)
-                      .join(", ")}
-                    . Data yang belum berstatus <strong>TERVALIDASI</strong> otomatis tidak dicetak pada Rapor Sekolah.
-                  </div>
-                </div>
-              )}
-
-              {isPrintLoading ? (
-                <div className="p-12 text-center text-slate-500 flex flex-col items-center gap-2 print:hidden">
-                  <RefreshCw className="w-6 h-6 animate-spin text-emerald-500" />
-                  <p className="text-xs">Menyiapkan dokumen rapor...</p>
-                </div>
-              ) : printData ? (
-                <div className="erapor-print-scroll-body max-h-[70vh] overflow-y-auto border p-4 bg-slate-50 rounded-xl print:max-h-none print:overflow-visible print:border-0 print:p-0 print:bg-white">
-                  <ERaporPrintable
-                    student={printData.student}
-                    className={printData.className}
-                    gradeLevel={printData.gradeLevel}
-                    homeroomTeacherName={printData.homeroomTeacherName}
-                    identity={printData.identity}
-                    academicYear={printData.academicYear}
-                    semester={printData.semester}
-                    subjectsWithScores={printData.subjectsWithScores}
-                    umumSubjects={printData.umumSubjects || printData.generalSubjects}
-                    generalSubjects={printData.generalSubjects}
-                    pondokSubjects={printData.pondokSubjects}
-                    extracurriculars={printData.extracurriculars}
-                    homeroomNote={printData.homeroomNote}
-                    musrifDevelopment={printData.musrifDevelopment}
-                    verification={printData.verification}
-                    printConfig={printData.printConfig}
-                    forcedReportType={printReportType}
-                    onReportTypeChange={setPrintReportType}
-                  />
-                </div>
-              ) : null}
-            </div>
-          </div>,
-          document.body
+      {/* Unified Printable & PDF Report Preview Modal rendered in isolated print portal */}
+      <ERaporPrintPreviewModal
+        isOpen={isPreviewModalOpen}
+        onClose={() => setIsPreviewModalOpen(false)}
+        reportType={previewReportTypeSnapshot}
+        scope={previewScopeSnapshot}
+        className={selectedClassObj?.name || "Kelas"}
+        academicYear={
+          academicYears.find((y) => y.id === selectedAcademicYearId)?.year ||
+          academicYears.find((y) => y.id === selectedAcademicYearId)?.name ||
+          "2025/2026"
+        }
+        semester={normalizeSemesterLabel(
+          semesters.find((s) => s.id === selectedSemesterId)
         )}
+        reports={previewReports}
+        loadFailures={previewLoadFailures}
+        isLoading={isPrintLoading}
+        loadProgress={previewLoadProgress}
+        onNotify={(msg, type) => toast(msg, type)}
+      />
     </div>
   );
 }

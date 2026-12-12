@@ -1,6 +1,7 @@
 import React from "react";
-import { Student, Semester, AcademicYear } from "../types";
+import { Student } from "../types";
 import { ERaporSettingsConfig } from "../types/eRapor.types";
+import { resolveERaporPaperSpec } from "./ERaporPrintable";
 
 interface ERaporCoverPrintableProps {
   students: Student[];
@@ -46,12 +47,8 @@ export const ERaporCoverPrintable: React.FC<ERaporCoverPrintableProps> = ({
 
   const headerConfig = isPondok ? pesHeader : genHeader;
 
-  // Paper Config based on Report Type
-  const paperConfig = isPondok
-    ? (printConfig?.pesantrenReport || { paperSize: "F4", orientation: "portrait" })
-    : (printConfig?.generalReport || { paperSize: "A4", orientation: "portrait" });
-
-  const paperSizeStyle = paperConfig.paperSize === "F4" ? "215mm 330mm" : "A4";
+  // Paper Config based on Report Type (standardized to A4 for Rapor Pondok)
+  const resolvedPaper = resolveERaporPaperSpec(printConfig, reportType);
 
   const headmasterName = printConfig?.headmasterName || schoolIdentity?.principalName || schoolIdentity?.headmasterName || "H. Abdullah, M.Pd.";
   const headmasterSignatureUrl = printConfig?.headmasterSignatureUrl || schoolIdentity?.principalSignatureUrl || schoolIdentity?.headmasterSignatureUrl || "";
@@ -62,7 +59,7 @@ export const ERaporCoverPrintable: React.FC<ERaporCoverPrintableProps> = ({
       <style>{`
         @media print {
           @page {
-            size: ${paperSizeStyle} ${paperConfig.orientation};
+            size: ${resolvedPaper.widthMm}mm ${resolvedPaper.heightMm}mm;
             margin: 15mm 20mm;
           }
           body {
@@ -72,6 +69,10 @@ export const ERaporCoverPrintable: React.FC<ERaporCoverPrintableProps> = ({
           .cover-page-break {
             page-break-after: always;
             break-after: page;
+          }
+          .cover-page-break:last-child {
+            page-break-after: auto;
+            break-after: auto;
           }
         }
       `}</style>
@@ -140,7 +141,7 @@ export const ERaporCoverPrintable: React.FC<ERaporCoverPrintableProps> = ({
                 Dokumen Resmi e-Rapor SIMAK SMP Alkarim Rasyid
               </p>
               <p className="text-[10px] text-slate-400 italic">
-                {isPondok ? "Kop: Kepesantrenan" : "Kop: Kurikulum Umum"} ({paperConfig.paperSize})
+                {isPondok ? "Kop: Kepesantrenan" : "Kop: Kurikulum Umum"} ({resolvedPaper.paperSize})
               </p>
             </div>
 

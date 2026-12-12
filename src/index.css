@@ -32,9 +32,12 @@
     color: #000000 !important;
     margin: 0 !important;
     padding: 0 !important;
+    width: 100% !important;
     height: auto !important;
     min-height: 0 !important;
     overflow: visible !important;
+    transform: none !important;
+    zoom: 1 !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
@@ -46,7 +49,13 @@
   #erapor-print-portal-root {
     position: static !important;
     inset: auto !important;
+    top: auto !important;
+    left: auto !important;
+    right: auto !important;
+    bottom: auto !important;
     display: block !important;
+    align-items: stretch !important;
+    justify-content: flex-start !important;
     background: transparent !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
@@ -56,11 +65,17 @@
     max-width: 100% !important;
     height: auto !important;
     max-height: none !important;
+    min-height: 0 !important;
     overflow: visible !important;
     box-shadow: none !important;
+    transform: none !important;
+    zoom: 1 !important;
   }
 
-  #erapor-print-portal-root > div {
+  #erapor-print-portal-root > div,
+  #erapor-print-portal-root .erapor-print-modal-card,
+  #erapor-print-portal-root .erapor-print-scroll-body,
+  #erapor-print-portal-root .erapor-print-sheets-container {
     position: static !important;
     display: block !important;
     background: transparent !important;
@@ -73,16 +88,43 @@
     max-width: 100% !important;
     height: auto !important;
     max-height: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    transform: none !important;
+    zoom: 1 !important;
+  }
+
+  #erapor-print-portal-root .erapor-print-hidden {
+    display: none !important;
+  }
+
+  #erapor-print-portal-root .erapor-student-sheet {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
     overflow: visible !important;
   }
 
-  #erapor-print-portal-root .erapor-print-scroll-body {
-    max-height: none !important;
-    height: auto !important;
-    overflow: visible !important;
-    border: none !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    background: transparent !important;
+  #erapor-print-portal-root .erapor-student-sheet + .erapor-student-sheet {
+    break-before: page !important;
+    page-break-before: always !important;
+  }
+
+  .rapor-identity-block {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    position: static !important;
+    margin-top: 0 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 }

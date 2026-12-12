@@ -1,13 +1,39 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from "react";
 import { User } from "firebase/auth";
 import { doc, getDoc, collection, query, where, getDocs } from "firebase/firestore";
-import { db } from "../firebase/config";
+import { useQueryClient } from "@tanstack/react-query";
+import { db, auth } from "../firebase/config";
 import { authService } from "../services/authService";
-import { userService, getPrimaryRole } from "../services/user.service";
+import { userService, isUserStatusActive, runBestEffort } from "../services/user.service";
 import { UserProfile } from "../types";
-import { Loader2 } from "lucide-react";
+import { Loader2, AlertTriangle, RefreshCw, LogOut } from "lucide-react";
 import { useToast } from "./ToastContext";
 import { APP_CONFIG } from "../config/appConfig";
+import { getCanonicalHomeroomBinding } from "../utils/homeroomCanonicalBindings";
+
+export const AUTH_VERIFY_TIMEOUT_MS = 20_000;
+const TEACHER_ENRICH_TIMEOUT_MS = 5_000;
+
+export async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<T> {
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+  }
+}
 
 const findActiveTeacherDataByEmail = async (email: string): Promise<any | null> => {
   const trimmedEmail = (email || "").trim();
@@ -42,78 +68,71 @@ const findActiveTeacherDataByEmail = async (email: string): Promise<any | null> 
   return null;
 };
 
-// Helper function to fetch teacher name with academic titles (frontTitle and backTitle)
-const fetchTeacherFullName = async (teacherId?: string | null, email?: string | null, fallbackName?: string): Promise<string> => {
-  try {
-    if (teacherId) {
-      const teacherDocRef = doc(db, "teachers", teacherId);
-      const docSnap = await getDoc(teacherDocRef);
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        const front = data.frontTitle ? data.frontTitle.trim() + " " : "";
-        const back = data.backTitle ? ", " + data.backTitle.trim() : "";
-        const name = data.name || "";
-        if (name) {
-          return `${front}${name}${back}`;
-        }
-      }
+const enrichTeacherDisplayInfo = async (dbUser: any): Promise<{ displayName?: string; gender?: "L" | "P" }> => {
+  let teacherData: any = null;
+  if (dbUser.teacherId) {
+    const teacherDocRef = doc(db, "teachers", dbUser.teacherId);
+    const docSnap = await getDoc(teacherDocRef);
+    if (docSnap.exists()) {
+      teacherData = docSnap.data();
     }
-    
-    if (email) {
-      const data = await findActiveTeacherDataByEmail(email);
-      if (data) {
-        const front = data.frontTitle ? data.frontTitle.trim() + " " : "";
-        const back = data.backTitle ? ", " + data.backTitle.trim() : "";
-        const name = data.name || "";
-        if (name) {
-          return `${front}${name}${back}`;
-        }
-      }
-    }
-  } catch (error) {
-    console.error("Error fetching teacher for display name:", error);
   }
-  return fallbackName || "";
+
+  if (!teacherData && dbUser.email) {
+    teacherData = await findActiveTeacherDataByEmail(dbUser.email);
+  }
+
+  if (!teacherData) {
+    return {};
+  }
+
+  const front = teacherData.frontTitle ? teacherData.frontTitle.trim() + " " : "";
+  const back = teacherData.backTitle ? ", " + teacherData.backTitle.trim() : "";
+  const name = teacherData.name || "";
+
+  return {
+    displayName: name ? `${front}${name}${back}` : undefined,
+    gender: teacherData.gender || undefined
+  };
 };
 
 // Helper to construct fully formatted UserProfile with teacher full name, titles, and gender
-const buildProfile = async (dbUser: any): Promise<UserProfile> => {
-  const roles = dbUser.roles || [dbUser.role || "operator"];
-  let displayName = dbUser.name || dbUser.email.split("@")[0] || "User";
+export const buildProfile = async (dbUser: any): Promise<UserProfile> => {
+  const rawRoles = Array.isArray(dbUser.roles)
+    ? dbUser.roles.filter((r: unknown): r is string => typeof r === "string" && r.trim().length > 0)
+    : [];
+  const roles = rawRoles.length > 0 ? rawRoles : [dbUser.role || "guru"];
+  let displayName = dbUser.name || (dbUser.email ? dbUser.email.split("@")[0] : "") || "User";
   let gender: "L" | "P" | undefined = undefined;
-  
-  try {
-    let teacherData: any = null;
-    if (dbUser.teacherId) {
-      const teacherDocRef = doc(db, "teachers", dbUser.teacherId);
-      const docSnap = await getDoc(teacherDocRef);
-      if (docSnap.exists()) {
-        teacherData = docSnap.data();
-      }
-    }
-    
-    if (!teacherData && dbUser.email) {
-      teacherData = await findActiveTeacherDataByEmail(dbUser.email);
-    }
 
-    if (teacherData) {
-      const front = teacherData.frontTitle ? teacherData.frontTitle.trim() + " " : "";
-      const back = teacherData.backTitle ? ", " + teacherData.backTitle.trim() : "";
-      const name = teacherData.name || "";
-      if (name) {
-        displayName = `${front}${name}${back}`;
-      }
-      if (teacherData.gender) {
-        gender = teacherData.gender;
-      }
+  const resolvedUid = dbUser.userId || dbUser.id;
+  const canonicalBinding = isUserStatusActive(dbUser)
+    ? getCanonicalHomeroomBinding({ uid: resolvedUid, userId: resolvedUid, status: dbUser.status })
+    : null;
+  const effectiveTeacherId =
+    (typeof dbUser.teacherId === "string" && dbUser.teacherId.trim() !== ""
+      ? dbUser.teacherId.trim()
+      : canonicalBinding?.teacherDocId) || dbUser.teacherId;
+
+  try {
+    const enriched = await withTimeout(
+      enrichTeacherDisplayInfo({ ...dbUser, teacherId: effectiveTeacherId }),
+      TEACHER_ENRICH_TIMEOUT_MS,
+      "Timeout memuat detail nama guru"
+    );
+    if (enriched.displayName) {
+      displayName = enriched.displayName;
+    }
+    if (enriched.gender) {
+      gender = enriched.gender;
     }
   } catch (e) {
-    console.error("Error setting formatted name or gender in buildProfile:", e);
+    console.warn("Non-fatal: could not enrich teacher name/gender in buildProfile:", e);
   }
 
   return {
-    uid: dbUser.userId,
-    userId: dbUser.userId,
+    uid: resolvedUid,
+    userId: resolvedUid,
     email: dbUser.email,
     username: dbUser.username || "",
     phoneNumber: dbUser.phoneNumber || "",
@@ -122,7 +141,7 @@ const buildProfile = async (dbUser: any): Promise<UserProfile> => {
     role: dbUser.role,
     roles: roles,
     status: dbUser.status,
-    teacherId: dbUser.teacherId,
+    teacherId: effectiveTeacherId,
     teacherName: dbUser.teacherName,
     permissions: dbUser.permissions,
     lastLogin: dbUser.lastLogin,
@@ -138,14 +157,183 @@ const buildProfile = async (dbUser: any): Promise<UserProfile> => {
   };
 };
 
+export interface VerifySessionDeps {
+  syncUserOnLogin: (firebaseUser: any) => Promise<any>;
+  buildProfile: (dbUser: any) => Promise<UserProfile>;
+  logLogin: (
+    userId: string,
+    email: string,
+    name: string,
+    status: "Sukses" | "Gagal",
+    reason?: string
+  ) => Promise<void>;
+  logoutAuth: () => Promise<void>;
+  clearQueryCache: () => Promise<void>;
+  getStoredActiveRole: (uid: string) => string | null;
+  toast: (message: string, type?: "success" | "error" | "info" | "warning") => void;
+  isStillAuthenticated?: (expectedUid: string) => boolean;
+  timeoutMs?: number;
+}
+
+export type VerifySessionResult =
+  | { outcome: "authenticated"; user: UserProfile }
+  | { outcome: "rejected"; reason: string }
+  | { outcome: "unauthenticated" }
+  | { outcome: "error"; message: string };
+
+export function formatAuthVerificationErrorMessage(err: unknown): string {
+  const rawMessage = err instanceof Error ? err.message : String(err || "");
+  const lower = rawMessage.toLowerCase();
+
+  if (lower.includes("batas waktu") || lower.includes("timeout") || lower.includes("deadline-exceeded")) {
+    return "Autentikasi berhasil, tetapi verifikasi profil pengguna di Firestore melebihi batas waktu. Periksa koneksi internet atau konfigurasi database, lalu coba lagi.";
+  }
+  if (lower.includes("permission-denied") || lower.includes("missing or insufficient permissions")) {
+    return "Autentikasi berhasil, tetapi akses membaca profil pengguna di Firestore ditolak (permission-denied). Hubungi Administrator atau coba lagi.";
+  }
+  if (lower.includes("unauthenticated")) {
+    return "Autentikasi berhasil, tetapi sesi belum terotorisasi di Firestore (unauthenticated). Silakan coba lagi atau login ulang.";
+  }
+  if (
+    lower.includes("unavailable") ||
+    lower.includes("offline") ||
+    lower.includes("network") ||
+    lower.includes("not_found") ||
+    lower.includes("failed to get document")
+  ) {
+    return "Autentikasi berhasil, tetapi profil pengguna belum dapat diverifikasi karena server Firestore tidak dapat dijangkau. Periksa koneksi internet atau konfigurasi database, lalu coba lagi.";
+  }
+
+  return "Autentikasi berhasil, tetapi profil pengguna belum dapat diverifikasi dari server. Silakan coba lagi tanpa membuat profil baru.";
+}
+
+export async function verifyAuthenticatedSession(
+  firebaseUser: { uid?: string; email?: string | null; displayName?: string | null } | null,
+  deps: VerifySessionDeps
+): Promise<VerifySessionResult> {
+  if (!firebaseUser || !firebaseUser.uid) {
+    await deps.clearQueryCache();
+    return { outcome: "unauthenticated" };
+  }
+
+  const timeoutMs = deps.timeoutMs ?? AUTH_VERIFY_TIMEOUT_MS;
+
+  try {
+    const profile = await withTimeout(
+      deps.syncUserOnLogin(firebaseUser),
+      timeoutMs,
+      "Autentikasi berhasil, tetapi verifikasi profil pengguna di Firestore melebihi batas waktu. Periksa koneksi internet Anda lalu coba lagi."
+    );
+
+    if (!profile || !profile.userId) {
+      const reason = "Profil pengguna tidak ditemukan di sistem. Silakan hubungi Administrator.";
+      deps.toast(`Sesi ditolak: ${reason}`, "error");
+      runBestEffort(
+        deps.logLogin(
+          firebaseUser.uid,
+          firebaseUser.email || "",
+          firebaseUser.displayName || firebaseUser.email || "",
+          "Gagal",
+          reason
+        ),
+        "Non-fatal error logging missing profile rejection"
+      );
+      await deps.clearQueryCache();
+      await deps.logoutAuth();
+      return { outcome: "rejected", reason };
+    }
+
+    // Enforce active status (aligned with firestore.rules isUserDocActive)
+    if (!isUserStatusActive(profile)) {
+      const statusLabel = profile.status || "Tidak Aktif";
+      deps.toast(
+        `Sesi ditolak: Status akun Anda adalah "${statusLabel}". Silakan hubungi Administrator.`,
+        "error"
+      );
+      runBestEffort(
+        deps.logLogin(
+          profile.userId,
+          profile.email || firebaseUser.email || "",
+          profile.name || firebaseUser.email || "",
+          "Gagal",
+          `Status akun: ${statusLabel}`
+        ),
+        "Non-fatal error logging rejected status"
+      );
+      await deps.clearQueryCache();
+      await deps.logoutAuth();
+      return { outcome: "rejected", reason: `Status akun: ${statusLabel}` };
+    }
+
+    // Enforce: Guru must be linked to a teacherId (never fallback to empty teacherId)
+    const roles = Array.isArray(profile.roles) && profile.roles.length > 0 ? profile.roles : [profile.role];
+    const effectiveTeacherId =
+      (typeof profile.teacherId === "string" && profile.teacherId.trim() !== ""
+        ? profile.teacherId.trim()
+        : getCanonicalHomeroomBinding({
+            uid: profile.userId || profile.id || firebaseUser.uid,
+            userId: profile.userId || profile.id || firebaseUser.uid,
+            status: profile.status
+          })?.teacherDocId) || "";
+    if (roles.some((r: string) => (r || "").toLowerCase().trim() === "guru") && !effectiveTeacherId) {
+      deps.toast(
+        "Sesi ditolak: Akun Guru harus dihubungkan dengan data Guru terlebih dahulu.",
+        "error"
+      );
+      runBestEffort(
+        deps.logLogin(
+          profile.userId,
+          profile.email || firebaseUser.email || "",
+          profile.name || firebaseUser.email || "",
+          "Gagal",
+          "Akun Guru belum dihubungkan ke data Guru."
+        ),
+        "Non-fatal error logging unlinked guru"
+      );
+      await deps.clearQueryCache();
+      await deps.logoutAuth();
+      return { outcome: "rejected", reason: "Akun Guru belum dihubungkan ke data Guru." };
+    }
+
+    const mappedProfile = await deps.buildProfile(profile);
+    const storedActiveRole = deps.getStoredActiveRole(mappedProfile.uid);
+    if (storedActiveRole) {
+      const matchedStoredRole = mappedProfile.roles?.find(
+        (r) => (r || "").toLowerCase().trim() === storedActiveRole.toLowerCase().trim()
+      );
+      if (matchedStoredRole) {
+        mappedProfile.role = matchedStoredRole;
+      }
+    }
+
+    if (deps.isStillAuthenticated && !deps.isStillAuthenticated(firebaseUser.uid)) {
+      await deps.clearQueryCache();
+      return { outcome: "unauthenticated" };
+    }
+
+    return { outcome: "authenticated", user: mappedProfile };
+  } catch (err: any) {
+    console.warn("Auth session verification warning:", err);
+    await deps.clearQueryCache();
+
+    if (deps.isStillAuthenticated && !deps.isStillAuthenticated(firebaseUser.uid)) {
+      return { outcome: "unauthenticated" };
+    }
+
+    return { outcome: "error", message: formatAuthVerificationErrorMessage(err) };
+  }
+}
+
 interface AuthContextType {
   user: UserProfile | null;
   activeRole: string | null;
   loading: boolean;
+  authError: string | null;
   login: (identifier: string, password: string) => Promise<UserProfile>;
   register: (email: string, password: string, displayName: string, role: string) => Promise<UserProfile>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  retryVerification: () => Promise<void>;
   switchRole: (role: string) => void;
 }
 
@@ -154,104 +342,172 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const authEventSeqRef = useRef<number>(0);
+  const isLoginFlowActiveRef = useRef<boolean>(false);
   const { toast } = useToast();
+  const queryClient = useQueryClient();
 
-  useEffect(() => {
-    const unsubscribe = authService.onAuthStateChange(async (firebaseUser: User | null) => {
+  const clearQueryCache = useCallback(async () => {
+    try {
+      await queryClient.cancelQueries();
+      queryClient.clear();
+    } catch (err) {
+      console.warn("Non-fatal error clearing query cache:", err);
+    }
+  }, [queryClient]);
+
+  const buildVerifyDeps = useCallback(
+    (): VerifySessionDeps => ({
+      syncUserOnLogin: (fbUser) => userService.syncUserOnLogin(fbUser),
+      buildProfile,
+      logLogin: (userId, email, name, status, reason) =>
+        userService.logLogin(userId, email, name, status, reason),
+      logoutAuth: () => authService.logout(),
+      clearQueryCache,
+      getStoredActiveRole: (uid) => {
+        try {
+          return localStorage.getItem(`active_role_${uid}`);
+        } catch {
+          return null;
+        }
+      },
+      toast,
+      isStillAuthenticated: (expectedUid) => Boolean(auth?.currentUser && auth.currentUser.uid === expectedUid)
+    }),
+    [clearQueryCache, toast]
+  );
+
+  const runSessionVerification = useCallback(
+    async (firebaseUser: User | null) => {
+      const seq = ++authEventSeqRef.current;
       try {
-        if (firebaseUser) {
-          // Sync with Firestore users collection and find teacher matching automatically
-          const profile = await userService.syncUserOnLogin(firebaseUser);
-          
-          // Enforce active status
-          if (profile.status !== "Aktif") {
-            toast(`Sesi ditolak: Status akun Anda adalah "${profile.status}". Silakan hubungi Administrator.`, "error");
-            await userService.logLogin(profile.userId, profile.email, profile.name || firebaseUser.email || "", "Gagal", `Status akun: ${profile.status}`);
-            await authService.logout();
-            setUser(null);
-            setLoading(false);
-            return;
-          }
+        const result = await verifyAuthenticatedSession(firebaseUser, buildVerifyDeps());
 
-          // Enforce: Guru must be linked to a teacherId
-          const roles = profile.roles || [profile.role];
-          if (roles.includes("guru") && !profile.teacherId) {
-            toast("Sesi ditolak: Akun Guru harus dihubungkan dengan data Guru terlebih dahulu.", "error");
-            await userService.logLogin(profile.userId, profile.email, profile.name || firebaseUser.email || "", "Gagal", "Akun Guru belum dihubungkan ke data Guru.");
-            await authService.logout();
-            setUser(null);
-            setLoading(false);
-            return;
-          }
+        if (seq !== authEventSeqRef.current) {
+          return;
+        }
 
-          // Create standard UserProfile object
-          const mappedProfile = await buildProfile(profile);
-          const storedActiveRole = localStorage.getItem(`active_role_${mappedProfile.uid}`);
-          if (storedActiveRole && mappedProfile.roles?.includes(storedActiveRole)) {
-            mappedProfile.role = storedActiveRole;
-          }
-          setUser(mappedProfile);
+        if (result.outcome === "authenticated") {
+          setAuthError(null);
+          setUser(result.user);
+        } else if (result.outcome === "error") {
+          setUser(null);
+          setAuthError(result.message);
         } else {
+          setAuthError(null);
           setUser(null);
         }
       } catch (err) {
+        if (seq !== authEventSeqRef.current) {
+          return;
+        }
         console.error("Auth state change processing error:", err);
+        await clearQueryCache();
         setUser(null);
+        setAuthError("Gagal memverifikasi data akun. Silakan coba lagi.");
       } finally {
-        setLoading(false);
+        if (seq === authEventSeqRef.current) {
+          setLoading(false);
+        }
       }
+    },
+    [buildVerifyDeps, clearQueryCache]
+  );
+
+  useEffect(() => {
+    if (!auth) {
+      setUser(null);
+      setAuthError(null);
+      setLoading(false);
+      return;
+    }
+
+    const unsubscribe = authService.onAuthStateChange(async (firebaseUser: User | null) => {
+      // Prevent duplicate concurrent verification while explicit login() is driving the sign-in flow
+      if (isLoginFlowActiveRef.current && firebaseUser) {
+        return;
+      }
+      await runSessionVerification(firebaseUser);
     });
 
     return () => unsubscribe();
-  }, [toast]);
+  }, [runSessionVerification]);
+
+  const retryVerification = async () => {
+    setLoading(true);
+    setAuthError(null);
+    try {
+      const currentFirebaseUser = auth?.currentUser || null;
+      await runSessionVerification(currentFirebaseUser);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const login = async (identifier: string, password: string) => {
+    isLoginFlowActiveRef.current = true;
+    const seq = ++authEventSeqRef.current;
     setLoading(true);
+    setAuthError(null);
     try {
       let emailAddress = identifier.trim();
       if (!emailAddress.includes("@")) {
-        const resolvedEmail = await userService.getEmailByUsername(emailAddress);
+        let resolvedEmail: string | null = null;
+        try {
+          resolvedEmail = await withTimeout(
+            userService.getEmailByUsername(emailAddress),
+            AUTH_VERIFY_TIMEOUT_MS,
+            "Pencarian username melebihi batas waktu. Periksa koneksi internet Anda."
+          );
+        } catch (lookupErr: any) {
+          const rawMsg = lookupErr instanceof Error ? lookupErr.message : String(lookupErr || "");
+          if (rawMsg.includes("batas waktu")) {
+            throw new Error(rawMsg);
+          }
+          throw new Error("Gagal memeriksa username di server Firestore. Periksa koneksi atau konfigurasi database lalu coba lagi.");
+        }
         if (!resolvedEmail) {
           throw new Error(`Username "${identifier}" tidak ditemukan.`);
         }
         emailAddress = resolvedEmail;
       }
-      const profile = await authService.login(emailAddress, password);
-      // Recheck the synced Firestore data
-      let dbUser = null;
-      try {
-        dbUser = await userService.getUser(profile.uid);
-      } catch (err) {
-        console.warn("Could not retrieve user document because of offline/network status during login:", err);
-      }
-      if (dbUser) {
-        if (dbUser.status !== "Aktif") {
-          await userService.logLogin(dbUser.userId, dbUser.email, dbUser.name, "Gagal", `Status akun: ${dbUser.status}`);
-          await authService.logout();
-          toast(`Gagal Masuk: Status akun Anda adalah "${dbUser.status}".`, "error");
-          throw new Error(`Akun Anda sedang dalam status "${dbUser.status}".`);
-        }
 
-        const roles = dbUser.roles || [dbUser.role];
-        if (roles.includes("guru") && !dbUser.teacherId) {
-          await userService.logLogin(dbUser.userId, dbUser.email, dbUser.name, "Gagal", "Akun Guru belum dihubungkan ke data Guru.");
-          await authService.logout();
-          toast("Gagal Masuk: Akun Guru belum dihubungkan ke data Guru.", "error");
-          throw new Error("Akun Guru belum dihubungkan ke data Guru.");
-        }
-        
-        const mappedProfile = await buildProfile(dbUser);
-        const storedActiveRole = localStorage.getItem(`active_role_${mappedProfile.uid}`);
-        if (storedActiveRole && mappedProfile.roles?.includes(storedActiveRole)) {
-          mappedProfile.role = storedActiveRole;
-        }
-        setUser(mappedProfile);
-        return mappedProfile;
+      const firebaseUser = await withTimeout(
+        authService.authenticate(emailAddress, password),
+        AUTH_VERIFY_TIMEOUT_MS,
+        "Proses autentikasi melebihi batas waktu. Periksa koneksi internet Anda lalu coba lagi."
+      );
+
+      const result = await verifyAuthenticatedSession(firebaseUser, buildVerifyDeps());
+
+      if (result.outcome === "authenticated") {
+        setAuthError(null);
+        setUser(result.user);
+        return result.user;
       }
-      setUser(profile);
-      return profile;
+
+      if (result.outcome === "rejected") {
+        setUser(null);
+        setAuthError(null);
+        throw new Error(result.reason);
+      }
+
+      if (result.outcome === "error") {
+        // Keep Firebase Auth session intact so user can click "Coba Lagi" without recreating profile
+        setUser(null);
+        setAuthError(result.message);
+        throw new Error(result.message);
+      }
+
+      setUser(null);
+      setAuthError(null);
+      throw new Error("Sesi autentikasi berakhir sebelum verifikasi selesai.");
     } finally {
-      setLoading(false);
+      isLoginFlowActiveRef.current = false;
+      if (seq === authEventSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -268,48 +524,97 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     setLoading(true);
+    setAuthError(null);
+    isLoginFlowActiveRef.current = false;
+    authEventSeqRef.current += 1;
     try {
       if (user) {
-        await userService.logActivity(user.uid, user.displayName, "LOGOUT_USER", user.uid, `User ${user.displayName} keluar dari sistem.`);
+        runBestEffort(
+          userService.logActivity(
+            user.uid,
+            user.displayName,
+            "LOGOUT_USER",
+            user.uid,
+            `User ${user.displayName} keluar dari sistem.`
+          ),
+          "Non-fatal error logging logout activity"
+        );
       }
-      await authService.logout();
+      await clearQueryCache();
       setUser(null);
+      await authService.logout();
     } finally {
       setLoading(false);
     }
   };
 
   const refreshProfile = async () => {
-    if (user) {
-      try {
-        const dbUser = await userService.getUser(user.uid);
-        if (dbUser) {
-          const mappedProfile = await buildProfile(dbUser);
-          const storedActiveRole = localStorage.getItem(`active_role_${mappedProfile.uid}`);
-          if (storedActiveRole && mappedProfile.roles?.includes(storedActiveRole)) {
-            mappedProfile.role = storedActiveRole;
-          }
-          setUser(mappedProfile);
-        }
-      } catch (err) {
-        console.warn("Could not refresh user profile document because of offline/network status:", err);
+    const targetUid = user?.uid || auth?.currentUser?.uid;
+    if (!targetUid) return;
+
+    try {
+      const dbUser = await withTimeout(
+        userService.getUser(targetUid),
+        AUTH_VERIFY_TIMEOUT_MS,
+        "Timeout menyegarkan profil akun"
+      );
+      if (!dbUser || !isUserStatusActive(dbUser)) {
+        await clearQueryCache();
+        setUser(null);
+        await authService.logout().catch(() => {});
+        return;
       }
+
+      const roles = Array.isArray(dbUser.roles) && dbUser.roles.length > 0 ? dbUser.roles : [dbUser.role];
+      const effectiveTeacherId =
+        (typeof dbUser.teacherId === "string" && dbUser.teacherId.trim() !== ""
+          ? dbUser.teacherId.trim()
+          : getCanonicalHomeroomBinding({
+              uid: dbUser.userId || dbUser.id || targetUid,
+              userId: dbUser.userId || dbUser.id || targetUid,
+              status: dbUser.status
+            })?.teacherDocId) || "";
+      if (roles.some((r: string) => (r || "").toLowerCase().trim() === "guru") && !effectiveTeacherId) {
+        await clearQueryCache();
+        setUser(null);
+        await authService.logout().catch(() => {});
+        return;
+      }
+
+      const mappedProfile = await buildProfile(dbUser);
+      const storedActiveRole = localStorage.getItem(`active_role_${mappedProfile.uid}`);
+      if (storedActiveRole) {
+        const matchedStoredRole = mappedProfile.roles?.find(
+          (r) => (r || "").toLowerCase().trim() === storedActiveRole.toLowerCase().trim()
+        );
+        if (matchedStoredRole) {
+          mappedProfile.role = matchedStoredRole;
+        }
+      }
+      setAuthError(null);
+      setUser(mappedProfile);
+    } catch (err) {
+      console.warn("Could not refresh user profile document because of offline/network status:", err);
     }
   };
 
   const switchRole = (newRole: string) => {
-    if (user && user.roles?.includes(newRole)) {
-      setUser(prev => prev ? { ...prev, role: newRole } : null);
-      localStorage.setItem(`active_role_${user.uid}`, newRole);
-      toast(`Berhasil beralih ke peran: ${capitalizeRoleDisplay(newRole)}`, "success");
+    const matchedRole = user?.roles?.find(
+      (r) => (r || "").toLowerCase().trim() === (newRole || "").toLowerCase().trim()
+    );
+    if (user && matchedRole) {
+      setUser(prev => prev ? { ...prev, role: matchedRole } : null);
+      localStorage.setItem(`active_role_${user.uid}`, matchedRole);
+      toast(`Berhasil beralih ke peran: ${capitalizeRoleDisplay(matchedRole)}`, "success");
     }
   };
 
   const capitalizeRoleDisplay = (roleName: string) => {
     if (!roleName) return "";
-    if (roleName === "musrif") return "Musrif";
-    if (roleName === "guru halaqoh") return "Guru Halaqoh";
-    return roleName.split(" ").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+    const normalized = roleName.replace(/_/g, " ").trim().toLowerCase();
+    if (normalized === "musrif") return "Musrif";
+    if (normalized === "guru halaqoh") return "Guru Halaqoh";
+    return normalized.split(/\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
   };
 
   if (loading) {
@@ -326,8 +631,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
   }
 
+  if (!user && authError) {
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center bg-gray-50 px-4 text-gray-900 dark:bg-zinc-950 dark:text-zinc-50 transition-colors duration-200">
+        <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-6 text-center shadow-lg dark:border-red-900/40 dark:bg-zinc-900">
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-red-50 text-red-600 dark:bg-red-950/60 dark:text-red-400">
+            <AlertTriangle className="h-6 w-6" />
+          </div>
+          <h1 className="text-lg font-bold text-gray-900 dark:text-zinc-100">
+            Verifikasi Sesi Bermasalah
+          </h1>
+          <p className="mt-2 text-sm text-gray-600 dark:text-zinc-400">
+            {authError}
+          </p>
+          <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+            <button
+              type="button"
+              onClick={retryVerification}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 transition-colors"
+            >
+              <RefreshCw className="h-4 w-4" />
+              Coba Lagi
+            </button>
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-300 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 transition-colors"
+            >
+              <LogOut className="h-4 w-4" />
+              Kembali ke Halaman Login
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <AuthContext.Provider value={{ user, activeRole: user?.role || null, loading, login, register, logout, refreshProfile, switchRole }}>
+    <AuthContext.Provider value={{ user, activeRole: user?.role || null, loading, authError, login, register, logout, refreshProfile, retryVerification, switchRole }}>
       {children}
     </AuthContext.Provider>
   );

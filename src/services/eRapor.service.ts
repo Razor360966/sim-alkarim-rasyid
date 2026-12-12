@@ -64,6 +64,7 @@ import {
 import { isPrivilegedRaporRoleName } from "../utils/raporAccess";
 import {
   generateCompetencyDescription,
+  resolvePondokKetercapaianDescription,
   resolveReportCompetencyDescription,
   sanitizeSubjectDisplayName
 } from "../utils/raporDescriptionHelper";
@@ -450,7 +451,7 @@ export const DEFAULT_RAPOR_SETTINGS: ERaporSettingsConfig = {
     orientation: "portrait"
   },
   pesantrenReport: {
-    paperSize: "F4",
+    paperSize: "A4",
     orientation: "portrait"
   },
   headmasterName: "H. Abdullah, M.Pd.",
@@ -520,7 +521,8 @@ export const eRaporService = {
           },
           pesantrenReport: {
             ...DEFAULT_RAPOR_SETTINGS.pesantrenReport,
-            ...(data.pesantrenReport || {})
+            ...(data.pesantrenReport || {}),
+            paperSize: "A4"
           },
           generalReportHeader: {
             ...DEFAULT_RAPOR_SETTINGS.generalReportHeader,
@@ -2396,6 +2398,29 @@ export const eRaporService = {
     });
 
     const currentSettings = await this.getSettings();
+
+    // Load authoritative TPs by subjectId so cross-subject TP contamination can never occur
+    const validTpIdsBySubject = new Map<string, Set<string>>();
+    try {
+      const tpSnap = await getDocs(
+        query(
+          collection(db, COLLECTION_TPS),
+          where("academicYearId", "==", academicYearId),
+          where("semesterId", "==", semesterId)
+        )
+      );
+      tpSnap.forEach((d) => {
+        const tpData = d.data() as ERaporTp;
+        if (!tpData?.subjectId) return;
+        if (!validTpIdsBySubject.has(tpData.subjectId)) {
+          validTpIdsBySubject.set(tpData.subjectId, new Set<string>());
+        }
+        validTpIdsBySubject.get(tpData.subjectId)!.add(d.id);
+      });
+    } catch (e) {
+      console.warn("Could not load TP ownership map for report card:", e);
+    }
+
     const generalSubjectsRaw: any[] = [];
     const pondokSubjectsRaw: any[] = [];
 
@@ -2419,12 +2444,11 @@ export const eRaporService = {
             kkm: meta.kkm,
             finalScore: scoreVal,
             score: scoreVal,
-            ketercapaian: resolveReportCompetencyDescription({
-              storedDescription: data.ketercapaian,
+            ketercapaian: resolvePondokKetercapaianDescription({
+              storedKetercapaian: data.ketercapaian,
               subjectName: meta.subjectName,
               subjectId: subjId,
-              finalScore: scoreVal,
-              kkm: meta.kkm
+              finalScore: scoreVal
             })
           });
         } else {
@@ -2461,7 +2485,8 @@ export const eRaporService = {
               subjectName: meta.subjectName,
               subjectId: subjId,
               finalScore: ass.finalScore,
-              kkm: meta.kkm
+              kkm: meta.kkm,
+              validTpIds: validTpIdsBySubject.get(subjId) || null
             })
           });
         } else {
@@ -2553,6 +2578,495 @@ export const eRaporService = {
       homeroomNote,
       musrifDevelopment,
       verification
+    };
+  },
+
+  /**
+   * Unified read-only class report card compiler (Single Source of Truth for both Single & All Students
+   * across Preview, Direct Print, and PDF Download). Loads shared class metadata once and compiles
+   * every student strictly isolated by studentId & subjectId, reporting any per-student load failure explicitly.
+   */
+  async getReportCardDataForClass(
+    academicYearId: string,
+    semesterId: string,
+    classId: string,
+    targetStudents: Student[],
+    options?: {
+      reportType?: "UMUM" | "PONDOK" | "BOTH";
+      onProgress?: (loaded: number, total: number) => void;
+    }
+  ): Promise<{
+    className: string;
+    gradeLevel: string;
+    homeroomTeacherName: string;
+    identity: AppConfig | null;
+    printConfig: ERaporSettingsConfig;
+    verification: ERaporClassVerification | null;
+    reports: Array<{
+      student: Student;
+      className: string;
+      gradeLevel: string;
+      homeroomTeacherName: string;
+      identity: AppConfig | null;
+      generalSubjects: {
+        subjectId?: string;
+        subjectName: string;
+        group: string;
+        kkm?: number;
+        finalScore: number | null;
+        tpAverage: number | null;
+        utsScore: number | null;
+        sasScore: number | null;
+        description: string;
+      }[];
+      umumSubjects: {
+        subjectId?: string;
+        subjectName: string;
+        group: string;
+        kkm?: number;
+        finalScore: number | null;
+        tpAverage: number | null;
+        utsScore: number | null;
+        sasScore: number | null;
+        description: string;
+      }[];
+      pondokSubjects: {
+        subjectId?: string;
+        subjectName: string;
+        kkm?: number;
+        finalScore: number | null;
+        score: number | null;
+        ketercapaian: string;
+      }[];
+      extracurriculars: {
+        id?: string;
+        name: string;
+        extracurricularName: string;
+        participationStatus: string;
+        progress: string;
+        notes?: string;
+        validationStatus?: string;
+      }[];
+      unvalidatedExtracurriculars: {
+        id?: string;
+        extracurricularName: string;
+        validationStatus?: string;
+      }[];
+      homeroomNote: ERaporHomeroomNote | null;
+      musrifDevelopment: MusrifStudentDevelopment | null;
+      verification: ERaporClassVerification | null;
+    }>;
+    failures: Array<{
+      studentId: string;
+      studentName: string;
+      reason: string;
+    }>;
+  }> {
+    const mode = options?.reportType || "BOTH";
+    const [
+      classDoc,
+      verification,
+      currentSettings,
+      subjSnap,
+      schedSnap
+    ] = await Promise.all([
+      getDoc(doc(db, "classes", classId)),
+      this.getClassVerification(academicYearId, semesterId, classId),
+      this.getSettings(),
+      getDocs(collection(db, "subjects")),
+      getDocs(
+        query(
+          collection(db, "schedules"),
+          where("academicYearId", "==", academicYearId),
+          where("semesterId", "==", semesterId),
+          where("classId", "==", classId)
+        )
+      )
+    ]);
+
+    const classData = classDoc.data();
+    const className = classData?.name || "Kelas";
+    const gradeLevel = classData?.gradeLevel || classData?.grade || "";
+    const homeroomTeacherName = classData?.homeroomTeacherName || "Wali Kelas";
+
+    let identity: AppConfig | null = APP_CONFIG;
+    try {
+      const idenSnap = await getDoc(doc(db, "school_settings", "identity"));
+      if (idenSnap.exists()) {
+        identity = { ...APP_CONFIG, ...idenSnap.data() } as AppConfig;
+      }
+    } catch (e) {
+      console.warn("Could not load school identity:", e);
+    }
+
+    const subjectMasterMap = new Map<string, Subject>();
+    subjSnap.forEach((d) => {
+      const data = d.data();
+      const fallbackType: "UMUM" | "PONDOK" = classifySubjectType(data);
+      subjectMasterMap.set(d.id, { id: d.id, ...data, subjectType: fallbackType } as Subject);
+    });
+
+    const subjectsMap = new Map<
+      string,
+      { subjectName: string; group: string; type: "UMUM" | "PONDOK"; kkm?: number }
+    >();
+
+    schedSnap.forEach((d) => {
+      const data = d.data();
+      if (data.subjectId && !subjectsMap.has(data.subjectId)) {
+        const masterSubj = subjectMasterMap.get(data.subjectId);
+        if (masterSubj && !isSubjectReportVisible(masterSubj)) {
+          return;
+        }
+        subjectsMap.set(data.subjectId, {
+          subjectName: sanitizeSubjectDisplayName(masterSubj?.name || data.subjectName, data.subjectId),
+          group: masterSubj?.group || data.group || "A",
+          type: classifySubjectType(masterSubj),
+          kkm: masterSubj?.kkm
+        });
+      }
+    });
+
+    const subjectEntries = Array.from(subjectsMap.entries());
+    const umumEntries = subjectEntries.filter(([, meta]) => meta.type !== "PONDOK");
+    const pondokEntries = subjectEntries.filter(([, meta]) => meta.type === "PONDOK");
+
+    // Load shared class-level auxiliary records once
+    const validTpIdsBySubject = new Map<string, Set<string>>();
+    const pondokSchemesBySubject = new Map<string, ERaporPondokScheme | null>();
+    const ekskulByStudent = new Map<
+      string,
+      {
+        validated: Array<{
+          id?: string;
+          name: string;
+          extracurricularName: string;
+          participationStatus: string;
+          progress: string;
+          notes?: string;
+          validationStatus?: string;
+        }>;
+        unvalidated: Array<{
+          id?: string;
+          extracurricularName: string;
+          validationStatus?: string;
+        }>;
+      }
+    >();
+    const notesByStudent = new Map<string, ERaporHomeroomNote>();
+    const musrifByStudent = new Map<string, MusrifStudentDevelopment>();
+
+    await Promise.all([
+      // 1. TP ownership map (only needed when UMUM is included)
+      mode === "PONDOK"
+        ? Promise.resolve()
+        : getDocs(
+            query(
+              collection(db, COLLECTION_TPS),
+              where("academicYearId", "==", academicYearId),
+              where("semesterId", "==", semesterId)
+            )
+          )
+            .then((tpSnap) => {
+              tpSnap.forEach((d) => {
+                const tpData = d.data() as ERaporTp;
+                if (!tpData?.subjectId) return;
+                if (!validTpIdsBySubject.has(tpData.subjectId)) {
+                  validTpIdsBySubject.set(tpData.subjectId, new Set<string>());
+                }
+                validTpIdsBySubject.get(tpData.subjectId)!.add(d.id);
+              });
+            })
+            .catch((e) => console.warn("Could not load TP ownership map:", e)),
+
+      // 2. Pondok schemes once per pondok subject
+      mode === "UMUM"
+        ? Promise.resolve()
+        : Promise.all(
+            pondokEntries.map(async ([subjId]) => {
+              const scheme = await this.getPondokScheme(
+                academicYearId,
+                semesterId,
+                classId,
+                subjId
+              ).catch(() => null);
+              pondokSchemesBySubject.set(subjId, scheme);
+            })
+          ),
+
+      // 3. Class extracurriculars once (only needed when UMUM is included)
+      mode === "PONDOK"
+        ? Promise.resolve()
+        : getDocs(
+            query(
+              collection(db, COLLECTION_EXTRACURRICULAR_ASSESSMENTS),
+              where("academicYearId", "==", academicYearId),
+              where("semesterId", "==", semesterId),
+              where("classId", "==", classId)
+            )
+          )
+            .then((ekSnap) => {
+              ekSnap.forEach((d) => {
+                const data = d.data() as ERaporExtracurricularAssessment;
+                if (!data.studentId || data.isParticipating === false) return;
+                if (!ekskulByStudent.has(data.studentId)) {
+                  ekskulByStudent.set(data.studentId, { validated: [], unvalidated: [] });
+                }
+                const bucket = ekskulByStudent.get(data.studentId)!;
+                if (data.validationStatus === "TERVALIDASI") {
+                  bucket.validated.push({
+                    id: d.id,
+                    name: data.extracurricularName,
+                    extracurricularName: data.extracurricularName,
+                    participationStatus: data.participationStatus,
+                    progress: data.progress,
+                    notes: data.notes,
+                    validationStatus: data.validationStatus
+                  });
+                } else {
+                  bucket.unvalidated.push({
+                    id: d.id,
+                    extracurricularName: data.extracurricularName,
+                    validationStatus: data.validationStatus || "DRAFT"
+                  });
+                }
+              });
+            })
+            .catch((e) => console.warn("Could not load class extracurriculars:", e)),
+
+      // 4. Class homeroom notes once (only needed when UMUM is included)
+      mode === "PONDOK"
+        ? Promise.resolve()
+        : homeroomNotesService
+            .getNotesForClass(academicYearId, semesterId, classId)
+            .then((list) => {
+              list.forEach((n) => {
+                if (n.studentId) notesByStudent.set(n.studentId, n);
+              });
+            })
+            .catch((e) => console.warn("Could not load class homeroom notes:", e)),
+
+      // 5. Class musrif developments once (only needed when PONDOK is included)
+      mode === "UMUM"
+        ? Promise.resolve()
+        : musrifDevelopmentService
+            .getDevelopmentsForClass(academicYearId, semesterId, classId)
+            .then((list) => {
+              list.forEach((m) => {
+                if (m.studentId) musrifByStudent.set(m.studentId, m);
+              });
+            })
+            .catch((e) => console.warn("Could not load class musrif developments:", e))
+    ]);
+
+    const orderedStudents = (targetStudents || []).filter((st) => Boolean(st?.id));
+    const reports: Array<{
+      student: Student;
+      className: string;
+      gradeLevel: string;
+      homeroomTeacherName: string;
+      identity: AppConfig | null;
+      generalSubjects: any[];
+      umumSubjects: any[];
+      pondokSubjects: any[];
+      extracurriculars: any[];
+      unvalidatedExtracurriculars: any[];
+      homeroomNote: ERaporHomeroomNote | null;
+      musrifDevelopment: MusrifStudentDevelopment | null;
+      verification: ERaporClassVerification | null;
+    }> = [];
+    const failures: Array<{ studentId: string; studentName: string; reason: string }> = [];
+
+    const total = orderedStudents.length;
+    let processed = 0;
+    const CHUNK_SIZE = 5;
+
+    for (let i = 0; i < orderedStudents.length; i += CHUNK_SIZE) {
+      const chunk = orderedStudents.slice(i, i + CHUNK_SIZE);
+      const chunkResults = await Promise.all(
+        chunk.map(async (st) => {
+          const studentId = st.id!;
+          try {
+            const generalSubjectsRaw =
+              mode === "PONDOK"
+                ? []
+                : await Promise.all(
+                    umumEntries.map(async ([subjId, meta]) => {
+                      const rawDocId = `${academicYearId}_${semesterId}_${classId}_${subjId}_${studentId}`;
+                      const safeDocId = buildAssessmentDocId(
+                        academicYearId,
+                        semesterId,
+                        classId,
+                        subjId,
+                        studentId
+                      );
+                      let assSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, safeDocId));
+                      if (!assSnap.exists() && rawDocId !== safeDocId && !rawDocId.includes("/")) {
+                        assSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, rawDocId));
+                      }
+                      if (assSnap.exists()) {
+                        const rawAss = { id: assSnap.id, ...assSnap.data() } as ERaporAssessment;
+                        const ass = applyUmumSettingsToAssessment(rawAss, currentSettings);
+                        return {
+                          subjectId: subjId,
+                          subjectName: meta.subjectName,
+                          group: meta.group,
+                          kkm: meta.kkm,
+                          finalScore: ass.finalScore,
+                          tpAverage: ass.tpAverage,
+                          utsScore: ass.utsScore,
+                          sasScore: ass.sasScore,
+                          description: resolveReportCompetencyDescription({
+                            storedDescription: ass.description,
+                            tpScores: ass.tpScores || [],
+                            subjectName: meta.subjectName,
+                            subjectId: subjId,
+                            finalScore: ass.finalScore,
+                            kkm: meta.kkm,
+                            validTpIds: validTpIdsBySubject.get(subjId) || null
+                          })
+                        };
+                      }
+                      return {
+                        subjectId: subjId,
+                        subjectName: meta.subjectName,
+                        group: meta.group,
+                        kkm: meta.kkm,
+                        finalScore: null,
+                        tpAverage: null,
+                        utsScore: null,
+                        sasScore: null,
+                        description: "Belum ada penilaian."
+                      };
+                    })
+                  );
+
+            const pondokSubjectsRaw =
+              mode === "UMUM"
+                ? []
+                : await Promise.all(
+                    pondokEntries.map(async ([subjId, meta]) => {
+                      const rawDocId = `${academicYearId}_${semesterId}_${classId}_${subjId}_${studentId}`;
+                      const safeDocId = buildPondokAssessmentDocId(
+                        academicYearId,
+                        semesterId,
+                        classId,
+                        subjId,
+                        studentId
+                      );
+                      let pSnap = await getDoc(doc(db, COLLECTION_PONDOK_ASSESSMENTS, safeDocId));
+                      if (!pSnap.exists() && rawDocId !== safeDocId && !rawDocId.includes("/")) {
+                        pSnap = await getDoc(doc(db, COLLECTION_PONDOK_ASSESSMENTS, rawDocId));
+                      }
+                      if (pSnap.exists()) {
+                        const rawData = { id: pSnap.id, ...pSnap.data() } as ERaporPondokAssessment;
+                        const activeScheme = pondokSchemesBySubject.get(subjId) ?? null;
+                        const data = applyPondokSchemeToAssessment(rawData, activeScheme);
+                        const scoreVal = data.finalScore ?? data.score ?? null;
+                        return {
+                          subjectId: subjId,
+                          subjectName: meta.subjectName,
+                          kkm: meta.kkm,
+                          finalScore: scoreVal,
+                          score: scoreVal,
+                          ketercapaian: resolvePondokKetercapaianDescription({
+                            storedKetercapaian: data.ketercapaian,
+                            subjectName: meta.subjectName,
+                            subjectId: subjId,
+                            finalScore: scoreVal
+                          })
+                        };
+                      }
+                      return {
+                        subjectId: subjId,
+                        subjectName: meta.subjectName,
+                        kkm: meta.kkm,
+                        finalScore: null,
+                        score: null,
+                        ketercapaian: "Belum ada penilaian."
+                      };
+                    })
+                  );
+
+            const generalSubjects = applySubjectOrder(
+              generalSubjectsRaw,
+              currentSettings.subjectOrderUmum
+            );
+            const pondokSubjects = applySubjectOrder(
+              pondokSubjectsRaw,
+              currentSettings.subjectOrderPondok
+            );
+
+            const studentEkskul = ekskulByStudent.get(studentId) || {
+              validated: [],
+              unvalidated: []
+            };
+            const sortedValidatedEkskul = [...studentEkskul.validated].sort((a, b) =>
+              (a.extracurricularName || "").localeCompare(b.extracurricularName || "")
+            );
+
+            // Fallback lookup if musrif development was stored without matching classId
+            let musrifDev = musrifByStudent.get(studentId) || null;
+            if (!musrifDev && mode !== "UMUM") {
+              musrifDev = await musrifDevelopmentService
+                .getDevelopmentForStudent(academicYearId, semesterId, studentId)
+                .catch(() => null);
+            }
+
+            return {
+              ok: true as const,
+              report: {
+                student: st,
+                className,
+                gradeLevel,
+                homeroomTeacherName,
+                identity,
+                generalSubjects,
+                umumSubjects: generalSubjects,
+                pondokSubjects,
+                extracurriculars: sortedValidatedEkskul,
+                unvalidatedExtracurriculars: studentEkskul.unvalidated,
+                homeroomNote: notesByStudent.get(studentId) || null,
+                musrifDevelopment: musrifDev,
+                verification
+              }
+            };
+          } catch (err: any) {
+            return {
+              ok: false as const,
+              failure: {
+                studentId,
+                studentName: st.name || "Santri",
+                reason: formatFirestoreErrorMessage(
+                  err,
+                  `memuat data rapor ${st.name || studentId}`
+                )
+              }
+            };
+          }
+        })
+      );
+
+      for (const item of chunkResults) {
+        processed++;
+        if (item.ok) {
+          reports.push(item.report);
+        } else {
+          failures.push(item.failure);
+        }
+      }
+      options?.onProgress?.(processed, total);
+    }
+
+    return {
+      className,
+      gradeLevel,
+      homeroomTeacherName,
+      identity,
+      printConfig: currentSettings,
+      verification,
+      reports,
+      failures
     };
   },
 

@@ -6,8 +6,9 @@ import {
   TeacherAssignment,
   UserProfile
 } from "../types";
-import { homeroomService } from "../services/homeroom.service";
+import { homeroomService, isClassInActiveAcademicYear } from "../services/homeroom.service";
 import { buildAssignmentDocId } from "./docIdHelper";
+import { isClassStatusActive, isUserProfileActive } from "./homeroomCanonicalBindings";
 
 const PRIVILEGED_RAPOR_ROLES = [
   "admin",
@@ -152,7 +153,7 @@ export function isPrivilegedRaporRole(
   user: UserProfile | null | undefined,
   activeRole?: string | null
 ): boolean {
-  if (!user) return false;
+  if (!user || !isUserProfileActive(user)) return false;
   return isPrivilegedRaporRoleName(getEffectiveRaporRole(user, activeRole));
 }
 
@@ -164,7 +165,7 @@ export function isStrictRaporAdminRole(
   user: UserProfile | null | undefined,
   activeRole?: string | null
 ): boolean {
-  if (!user) return false;
+  if (!user || !isUserProfileActive(user)) return false;
   const effectiveRole = getEffectiveRaporRole(user, activeRole);
   if (NON_PRIVILEGED_EXACT_ROLES.includes(effectiveRole)) {
     return false;
@@ -185,7 +186,7 @@ export function isStrictRaporAdminRole(
 
 /**
  * Unified homeroom route/menu access check shared by HomeroomRouteGuard and MainLayout.
- * Allows either privileged academic roles OR any legitimate homeroom teacher
+ * Allows either privileged academic roles OR any legitimate active homeroom teacher
  * (even when currently viewing a Musrif / Guru Halaqoh workspace).
  */
 export function canAccessHomeroomRapor(
@@ -193,7 +194,7 @@ export function canAccessHomeroomRapor(
   activeRole: string | null | undefined,
   isHomeroomTeacher: boolean
 ): boolean {
-  if (!user) return false;
+  if (!user || !isUserProfileActive(user)) return false;
   if (isPrivilegedRaporRole(user, activeRole)) return true;
   return Boolean(isHomeroomTeacher);
 }
@@ -221,7 +222,7 @@ export function resolveAllowedSidebarMenuItems<T extends SidebarMenuItemBase>(pa
     guruHalaqohMenuItems
   } = params;
 
-  if (!user) return [];
+  if (!user || !isUserProfileActive(user)) return [];
 
   const effectiveRoleRaw = activeRole || user.role || (user.roles && user.roles[0]) || "";
   const activeMappedRoles = getMappedMenuRoles(effectiveRoleRaw);
@@ -377,12 +378,20 @@ export function resolveAuthorizedRaporClasses(params: {
   allClasses: Class[];
   targetAcademicYear?: AcademicYear | null;
   canonicalTeacherId?: string | null;
+  extraCandidateIds?: Iterable<string>;
 }): ScopedClassResult {
-  const { user, activeRole, allClasses, targetAcademicYear = null, canonicalTeacherId } = params;
-  const activeClasses = allClasses.filter((c) => !c.isDeleted && (c.status === "Aktif" || !c.status));
+  const {
+    user,
+    activeRole,
+    allClasses,
+    targetAcademicYear = null,
+    canonicalTeacherId,
+    extraCandidateIds
+  } = params;
+  const activeClasses = allClasses.filter((c) => isClassStatusActive(c));
   const isPrivileged = isPrivilegedRaporRole(user, activeRole);
 
-  if (!user) {
+  if (!user || !isUserProfileActive(user)) {
     return {
       isPrivileged: false,
       allowedClasses: [],
@@ -392,16 +401,7 @@ export function resolveAuthorizedRaporClasses(params: {
 
   if (isPrivileged) {
     const yearFiltered = targetAcademicYear
-      ? activeClasses.filter((c) => {
-          const yearName = (targetAcademicYear.year || targetAcademicYear.name || "").trim().toLowerCase();
-          const yearId = (targetAcademicYear.id || targetAcademicYear.academicYearId || "").trim().toLowerCase();
-          const cYear = (c.academicYear || "").trim().toLowerCase();
-          const cYearId = (c.academicYearId || "").trim().toLowerCase();
-          if (!cYear && !cYearId) return true;
-          if (yearName && (cYear === yearName || cYearId === yearName)) return true;
-          if (yearId && (cYear === yearId || cYearId === yearId)) return true;
-          return false;
-        })
+      ? activeClasses.filter((c) => isClassInActiveAcademicYear(c, targetAcademicYear))
       : activeClasses;
 
     const finalClasses = yearFiltered.length > 0 ? yearFiltered : activeClasses;
@@ -416,7 +416,8 @@ export function resolveAuthorizedRaporClasses(params: {
     user,
     activeClasses,
     targetAcademicYear,
-    canonicalTeacherId
+    canonicalTeacherId,
+    extraCandidateIds
   );
 
   return {

@@ -19,11 +19,12 @@ import {
 import { AcademicYear, Semester, Class, Teacher, Subject } from "../types";
 import { ERaporSettingsConfig } from "../types/eRapor.types";
 import { AppConfig } from "../config/appConfig";
-import { homeroomService, resolveCanonicalTeacherId } from "../services/homeroom.service";
+import { resolveTeacherIdentityProfile } from "../services/homeroom.service";
 import { teacherService } from "../services/teacherService";
 import { subjectService } from "../services/subjectService";
 import { formatTeacherFullNameWithTitles } from "../utils/teacherFilterHelper";
 import { isPrivilegedRaporRole, resolveAuthorizedRaporClasses } from "../utils/raporAccess";
+import { isClassStatusActive } from "../utils/homeroomCanonicalBindings";
 import { MidtermStudentReportPrintable } from "../components/MidtermStudentReportPrintable";
 import { MidtermPrintSettingsModal } from "../components/MidtermPrintSettingsModal";
 import { midtermPrintSettingsService } from "../services/midtermPrintSettings.service";
@@ -63,6 +64,7 @@ export default function MidtermReport() {
   const [semesters, setSemesters] = useState<Semester[]>([]);
   const [allValidClasses, setAllValidClasses] = useState<Class[]>([]);
   const [canonicalTeacherId, setCanonicalTeacherId] = useState<string | null>(null);
+  const [extraCandidateIds, setExtraCandidateIds] = useState<string[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [allSubjects, setAllSubjects] = useState<Subject[]>([]);
   const [isMasterLoaded, setIsMasterLoaded] = useState<boolean>(false);
@@ -113,13 +115,13 @@ export default function MidtermReport() {
     let isMounted = true;
     async function loadMasterFilters() {
       try {
-        const [yearList, semList, classList, teacherList, subjectList, resolvedTid] = await Promise.all([
+        const [yearList, semList, classList, teacherList, subjectList, identityProfile] = await Promise.all([
           academicYearService.getAcademicYears(),
           semesterService.getSemesters(),
           classService.getClasses(),
           teacherService.getTeachers().catch(() => []),
           subjectService.getSubjects().catch(() => []),
-          resolveCanonicalTeacherId(user)
+          resolveTeacherIdentityProfile(user)
         ]);
 
         if (!isMounted) return;
@@ -128,9 +130,10 @@ export default function MidtermReport() {
         setSemesters(semList);
         setTeachers(teacherList);
         setAllSubjects(subjectList);
-        setCanonicalTeacherId(resolvedTid);
+        setCanonicalTeacherId(identityProfile.canonicalTeacherId);
+        setExtraCandidateIds(identityProfile.extraCandidateIds);
 
-        const validClasses = classList.filter((c) => c.status === "Aktif" && !c.isDeleted);
+        const validClasses = classList.filter((c) => isClassStatusActive(c));
         setAllValidClasses(validClasses);
 
         // Resolve default Academic Year & Semester
@@ -164,10 +167,11 @@ export default function MidtermReport() {
       activeRole,
       allClasses: allValidClasses,
       targetAcademicYear: selectedYearObj,
-      canonicalTeacherId
+      canonicalTeacherId,
+      extraCandidateIds
     });
     return scoped.allowedClasses;
-  }, [isMasterLoaded, academicYears, selectedAcademicYearId, user, activeRole, allValidClasses, canonicalTeacherId]);
+  }, [isMasterLoaded, academicYears, selectedAcademicYearId, user, activeRole, allValidClasses, canonicalTeacherId, extraCandidateIds]);
 
   const availableClasses = classes;
 

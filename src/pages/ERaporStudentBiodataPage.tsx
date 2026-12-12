@@ -7,8 +7,9 @@ import { classService } from "../services/classService";
 import { studentService } from "../services/studentService";
 import { eRaporService } from "../services/eRapor.service";
 import { schoolIdentityService } from "../services/schoolIdentity.service";
-import { resolveCanonicalTeacherId } from "../services/homeroom.service";
+import { resolveTeacherIdentityProfile } from "../services/homeroom.service";
 import { isPrivilegedRaporRole, resolveAuthorizedRaporClasses } from "../utils/raporAccess";
+import { formatFirestoreErrorMessage } from "../utils/firestoreError";
 import { Student, Class, AcademicYear, Semester } from "../types";
 import { isStudentActive } from "../utils/studentHelper";
 import { ERaporSettingsConfig } from "../types/eRapor.types";
@@ -52,6 +53,7 @@ export default function ERaporStudentBiodataPage() {
   const [semesters, setSemesters] = useState<Semester[]>([]);
   const [allMasterClasses, setAllMasterClasses] = useState<Class[]>([]);
   const [canonicalTeacherId, setCanonicalTeacherId] = useState<string | null>(null);
+  const [extraCandidateIds, setExtraCandidateIds] = useState<string[]>([]);
   const [isMasterLoaded, setIsMasterLoaded] = useState<boolean>(false);
 
   const [selectedAcademicYearId, setSelectedAcademicYearId] = useState<string>("");
@@ -100,19 +102,20 @@ export default function ERaporStudentBiodataPage() {
     async function init() {
       setIsLoading(true);
       try {
-        const [years, sems, allClasses, eSettings, sIdent, resolvedTid] = await Promise.all([
+        const [years, sems, allClasses, eSettings, sIdent, identityProfile] = await Promise.all([
           academicYearService.getAcademicYears(),
           semesterService.getSemesters(),
           classService.getClasses(),
           eRaporService.getSettings(),
           schoolIdentityService.getIdentity(),
-          resolveCanonicalTeacherId(user)
+          resolveTeacherIdentityProfile(user)
         ]);
 
         setAcademicYears(years);
         setSemesters(sems);
         setAllMasterClasses(allClasses);
-        setCanonicalTeacherId(resolvedTid);
+        setCanonicalTeacherId(identityProfile.canonicalTeacherId);
+        setExtraCandidateIds(identityProfile.extraCandidateIds);
 
         const activeYr = years.find((y) => y.isActive) || years[0];
         const activeSem = sems.find((s) => s.isActive) || sems[0];
@@ -142,9 +145,19 @@ export default function ERaporStudentBiodataPage() {
       activeRole,
       allClasses: allMasterClasses,
       targetAcademicYear: targetYr,
-      canonicalTeacherId
+      canonicalTeacherId,
+      extraCandidateIds
     }).allowedClasses;
-  }, [isMasterLoaded, academicYears, selectedAcademicYearId, user, activeRole, allMasterClasses, canonicalTeacherId]);
+  }, [
+    isMasterLoaded,
+    academicYears,
+    selectedAcademicYearId,
+    user,
+    activeRole,
+    allMasterClasses,
+    canonicalTeacherId,
+    extraCandidateIds
+  ]);
 
   const isHomeroomTeacher = !isAdminOrKurikulum && classes.length > 0;
   const canAccess = isAdminOrKurikulum || isHomeroomTeacher;
@@ -176,6 +189,7 @@ export default function ERaporStudentBiodataPage() {
         setStudents(filtered);
       } catch (e) {
         console.error("Error loading students:", e);
+        toast(formatFirestoreErrorMessage(e, "memuat daftar siswa kelas"), "error");
       }
     }
     loadStudents();

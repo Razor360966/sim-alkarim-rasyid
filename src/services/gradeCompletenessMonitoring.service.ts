@@ -58,6 +58,7 @@ import {
   assertAuthorizedRaporClassAccess,
   resolveAuthorizedRaporClasses
 } from "../utils/raporAccess";
+import { formatFirestoreErrorMessage } from "../utils/firestoreError";
 
 export type ReportMonitoringKind = "RAPOR_SEMESTER" | "RAPOR_BAYANGAN";
 export type SubjectMonitoringCategory = "UMUM" | "KEPESANTRENAN";
@@ -948,6 +949,7 @@ export const gradeCompletenessMonitoringService = {
     currentUser: UserProfile | null;
     activeRole?: string | null;
     canonicalTeacherId?: string | null;
+    extraCandidateIds?: Iterable<string>;
     targetAcademicYear?: AcademicYear | null;
     academicYearName?: string;
     semesterName?: string;
@@ -960,6 +962,7 @@ export const gradeCompletenessMonitoringService = {
       currentUser,
       activeRole,
       canonicalTeacherId,
+      extraCandidateIds,
       targetAcademicYear = null
     } = params;
 
@@ -979,7 +982,8 @@ export const gradeCompletenessMonitoringService = {
       activeRole,
       allClasses,
       targetAcademicYear,
-      canonicalTeacherId
+      canonicalTeacherId,
+      extraCandidateIds
     });
 
     assertAuthorizedRaporClassAccess(classId, scope.allowedClassIds, scope.isPrivileged);
@@ -992,88 +996,120 @@ export const gradeCompletenessMonitoringService = {
     const gradeLevelLabel = normGrade !== "INVALID_GRADE_LEVEL" ? normGrade : String(rawGrade || "-");
 
     // 2. Batch Read All Supporting Collections in Parallel (Strictly Read-Only, Zero N+1)
-    const [
-      aySnap,
-      semSnap,
-      studentsSnap,
-      schedulesSnap,
-      subjectsSnap,
-      assignmentsSnap,
-      matrixSnap,
-      teachersSnap,
-      umumAssSnap,
-      pondokAssSnap,
-      pondokSchemesSnap,
-      tpsSnap,
-      midtermPrintSnap,
-      raporSettings
-    ] = await Promise.all([
-      params.academicYearName
-        ? Promise.resolve(null)
-        : getDoc(doc(db, "academic_years", academicYearId)).catch(() => null),
-      params.semesterName
-        ? Promise.resolve(null)
-        : getDoc(doc(db, "semesters", semesterId)).catch(() => null),
-      getDocs(query(collection(db, "students"), where("classId", "==", classId))),
-      getDocs(
-        query(
-          collection(db, "schedules"),
-          where("academicYearId", "==", academicYearId),
-          where("semesterId", "==", semesterId),
-          where("classId", "==", classId)
-        )
-      ),
-      getDocs(collection(db, "subjects")),
-      getDocs(
-        query(
-          collection(db, "teacher_assignments"),
-          where("academicYearId", "==", academicYearId),
-          where("semesterId", "==", semesterId),
-          where("classId", "==", classId)
-        )
-      ),
-      getDocs(collection(db, "curriculum_matrix")),
-      getDocs(collection(db, "teachers")),
-      getDocs(
-        query(
-          collection(db, "e_rapor_assessments"),
-          where("academicYearId", "==", academicYearId),
-          where("semesterId", "==", semesterId),
-          where("classId", "==", classId)
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, "e_rapor_pondok_assessments"),
-          where("academicYearId", "==", academicYearId),
-          where("semesterId", "==", semesterId),
-          where("classId", "==", classId)
-        )
-      ),
-      getDocs(
-        query(
-          collection(db, "e_rapor_pondok_schemes"),
-          where("academicYearId", "==", academicYearId),
-          where("semesterId", "==", semesterId),
-          where("classId", "==", classId)
-        )
-      ),
-      reportKind === "RAPOR_SEMESTER"
-        ? getDocs(
-            query(
-              collection(db, "e_rapor_tps"),
-              where("academicYearId", "==", academicYearId),
-              where("semesterId", "==", semesterId)
-            )
+    let aySnap: any;
+    let semSnap: any;
+    let studentsSnap: any;
+    let schedulesSnap: any;
+    let subjectsSnap: any;
+    let assignmentsSnap: any;
+    let matrixSnap: any;
+    let teachersSnap: any;
+    let umumAssSnap: any;
+    let pondokAssSnap: any;
+    let pondokSchemesSnap: any;
+    let tpsSnap: any;
+    let midtermPrintSnap: any;
+    let raporSettings: ERaporSettingsConfig | null = null;
+
+    try {
+      [
+        aySnap,
+        semSnap,
+        studentsSnap,
+        schedulesSnap,
+        subjectsSnap,
+        assignmentsSnap,
+        matrixSnap,
+        teachersSnap,
+        umumAssSnap,
+        pondokAssSnap,
+        pondokSchemesSnap,
+        tpsSnap,
+        midtermPrintSnap,
+        raporSettings
+      ] = await Promise.all([
+        params.academicYearName
+          ? Promise.resolve(null)
+          : getDoc(doc(db, "academic_years", academicYearId)).catch(() => null),
+        params.semesterName
+          ? Promise.resolve(null)
+          : getDoc(doc(db, "semesters", semesterId)).catch(() => null),
+        getDocs(query(collection(db, "students"), where("classId", "==", classId))),
+        getDocs(
+          query(
+            collection(db, "schedules"),
+            where("academicYearId", "==", academicYearId),
+            where("semesterId", "==", semesterId),
+            where("classId", "==", classId)
           )
-        : Promise.resolve(null),
-      reportKind === "RAPOR_BAYANGAN"
-        ? getDoc(doc(db, "school_settings", "midterm_print")).catch(() => null)
-        : Promise.resolve(null),
-      reportKind === "RAPOR_SEMESTER"
-        ? eRaporService.getSettings().catch(() => DEFAULT_RAPOR_SETTINGS)
-        : Promise.resolve(null)
-    ]);
+        ),
+        getDocs(collection(db, "subjects")),
+        getDocs(
+          query(
+            collection(db, "teacher_assignments"),
+            where("academicYearId", "==", academicYearId),
+            where("semesterId", "==", semesterId),
+            where("classId", "==", classId)
+          )
+        ),
+        getDocs(collection(db, "curriculum_matrix")),
+        getDocs(collection(db, "teachers")),
+        getDocs(
+          query(
+            collection(db, "e_rapor_assessments"),
+            where("academicYearId", "==", academicYearId),
+            where("semesterId", "==", semesterId),
+            where("classId", "==", classId)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, "e_rapor_pondok_assessments"),
+            where("academicYearId", "==", academicYearId),
+            where("semesterId", "==", semesterId),
+            where("classId", "==", classId)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, "e_rapor_pondok_schemes"),
+            where("academicYearId", "==", academicYearId),
+            where("semesterId", "==", semesterId),
+            where("classId", "==", classId)
+          )
+        ),
+        reportKind === "RAPOR_SEMESTER"
+          ? getDocs(
+              query(
+                collection(db, "e_rapor_tps"),
+                where("academicYearId", "==", academicYearId),
+                where("semesterId", "==", semesterId)
+              )
+            )
+          : Promise.resolve(null),
+        reportKind === "RAPOR_BAYANGAN"
+          ? getDoc(doc(db, "school_settings", "midterm_print")).catch(() => null)
+          : Promise.resolve(null),
+        reportKind === "RAPOR_SEMESTER"
+          ? eRaporService.getSettings()
+          : Promise.resolve(null)
+      ]);
+    } catch (err) {
+      console.error("[gradeCompletenessMonitoringService] Batch monitoring read failed:", {
+        academicYearId,
+        semesterId,
+        classId,
+        reportKind,
+        err
+      });
+      throw new Error(
+        formatFirestoreErrorMessage(
+          err,
+          "memuat data monitoring kelengkapan nilai kelas",
+          "Pastikan akun Anda aktif dan terdaftar sebagai Wali Kelas atau memiliki peran Admin/Kurikulum."
+        )
+      );
+    }
 
     const academicYearName =
       params.academicYearName ||

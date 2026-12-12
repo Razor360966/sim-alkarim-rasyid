@@ -5,7 +5,7 @@ import { useToast } from "../contexts/ToastContext";
 import { academicYearService } from "../services/academicYearService";
 import { semesterService } from "../services/semester.service";
 import { classService } from "../services/classService";
-import { resolveCanonicalTeacherId } from "../services/homeroom.service";
+import { resolveTeacherIdentityProfile } from "../services/homeroom.service";
 import {
   ClassMonitoringResult,
   GradeMonitoringStatus,
@@ -20,6 +20,7 @@ import {
   resolveAuthorizedRaporClasses
 } from "../utils/raporAccess";
 import { normalizeSemesterLabel } from "../utils/gradeLevelHelper";
+import { formatFirestoreErrorMessage } from "../utils/firestoreError";
 import { AcademicYear, Class, Semester } from "../types";
 import {
   AlertTriangle,
@@ -90,6 +91,7 @@ export default function GradeCompletenessMonitoring() {
   const [semesters, setSemesters] = useState<Semester[]>([]);
   const [allMasterClasses, setAllMasterClasses] = useState<Class[]>([]);
   const [canonicalTeacherId, setCanonicalTeacherId] = useState<string | null>(null);
+  const [extraCandidateIds, setExtraCandidateIds] = useState<string[]>([]);
   const [isMasterLoaded, setIsMasterLoaded] = useState<boolean>(false);
 
   // Selected filters
@@ -122,30 +124,38 @@ export default function GradeCompletenessMonitoring() {
   useEffect(() => {
     let active = true;
     async function initMasters() {
+      setErrorMessage(null);
       try {
-        const [years, sems, allClasses, resolvedTid] = await Promise.all([
+        const [years, sems, allClasses, identityProfile] = await Promise.all([
           academicYearService.getAcademicYears(),
           semesterService.getSemesters(),
           classService.getClasses(),
-          resolveCanonicalTeacherId(user)
+          resolveTeacherIdentityProfile(user)
         ]);
 
         if (!active) return;
         setAcademicYears(years);
         setSemesters(sems);
         setAllMasterClasses(allClasses);
-        setCanonicalTeacherId(resolvedTid);
+        setCanonicalTeacherId(identityProfile.canonicalTeacherId);
+        setExtraCandidateIds(identityProfile.extraCandidateIds);
 
         const activeYr = years.find((y) => y.isActive) || years[0];
         const activeSem = sems.find((s) => s.isActive) || sems[0];
 
-        if (activeYr) setSelectedAcademicYearId(activeYr.id!);
-        if (activeSem) setSelectedSemesterId(activeSem.id!);
+        if (activeYr) setSelectedAcademicYearId((prev) => prev || activeYr.id!);
+        if (activeSem) setSelectedSemesterId((prev) => prev || activeSem.id!);
         setIsMasterLoaded(true);
       } catch (err) {
         console.error("Error loading monitoring filters:", err);
         if (active) {
-          toast("Gagal memuat data master monitoring nilai.", "error");
+          const msg = formatFirestoreErrorMessage(
+            err,
+            "memuat data master monitoring kelengkapan nilai",
+            "Pastikan akun Anda aktif dan terdaftar sebagai Wali Kelas atau memiliki peran Admin/Kurikulum."
+          );
+          setErrorMessage(msg);
+          toast(msg, "error");
           setIsMasterLoaded(true);
         }
       }
@@ -154,7 +164,7 @@ export default function GradeCompletenessMonitoring() {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user, reloadNonce]);
 
   const selectedAcademicYear = useMemo(
     () => academicYears.find((y) => y.id === selectedAcademicYearId) || null,
@@ -174,7 +184,8 @@ export default function GradeCompletenessMonitoring() {
       activeRole,
       allClasses: allMasterClasses,
       targetAcademicYear: selectedAcademicYear,
-      canonicalTeacherId
+      canonicalTeacherId,
+      extraCandidateIds
     }).allowedClasses;
   }, [
     isMasterLoaded,
@@ -182,7 +193,8 @@ export default function GradeCompletenessMonitoring() {
     activeRole,
     allMasterClasses,
     selectedAcademicYear,
-    canonicalTeacherId
+    canonicalTeacherId,
+    extraCandidateIds
   ]);
 
   // Lock/sync selectedClassId strictly inside authorizedClasses
@@ -241,6 +253,7 @@ export default function GradeCompletenessMonitoring() {
           currentUser: user,
           activeRole,
           canonicalTeacherId,
+          extraCandidateIds,
           targetAcademicYear: selectedAcademicYear,
           academicYearName: selectedAcademicYear?.name || selectedAcademicYear?.year,
           semesterName: selectedSemester?.name
@@ -252,7 +265,11 @@ export default function GradeCompletenessMonitoring() {
       } catch (err: any) {
         console.error("Error loading monitoring data:", err);
         if (active) {
-          const msg = err?.message || "Gagal memuat data monitoring kelengkapan nilai.";
+          const msg = formatFirestoreErrorMessage(
+            err,
+            "memuat data monitoring kelengkapan nilai",
+            "Pastikan akun Anda aktif dan terdaftar sebagai Wali Kelas kelas ini atau Admin/Kurikulum."
+          );
           setErrorMessage(msg);
           setMonitoringData(null);
         }
@@ -580,8 +597,39 @@ export default function GradeCompletenessMonitoring() {
     }
   };
 
+  // Master load error state (do not masquerade as unauthorized homeroom state)
+  if (isMasterLoaded && errorMessage && authorizedClasses.length === 0) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center p-4">
+        <div className="bg-white dark:bg-zinc-900 border border-rose-200 dark:border-rose-900 rounded-2xl max-w-lg w-full p-8 text-center shadow-lg space-y-5">
+          <div className="w-16 h-16 bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 rounded-2xl flex items-center justify-center mx-auto border border-rose-200 dark:border-rose-900">
+            <AlertTriangle className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-xl font-bold text-slate-800 dark:text-zinc-100">
+              Tidak Dapat Memuat Data Monitoring
+            </h2>
+            <p className="text-sm text-rose-700 dark:text-rose-300 leading-relaxed">
+              {errorMessage}
+            </p>
+          </div>
+          <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="w-full sm:w-auto px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Coba Lagi
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Unauthorized empty state for non-privileged user without active homeroom assignment
-  if (isMasterLoaded && !isPrivilegedUser && authorizedClasses.length === 0) {
+  if (isMasterLoaded && !errorMessage && !isPrivilegedUser && authorizedClasses.length === 0) {
     return (
       <div className="min-h-[70vh] flex items-center justify-center p-4">
         <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl max-w-lg w-full p-8 text-center shadow-lg space-y-5">

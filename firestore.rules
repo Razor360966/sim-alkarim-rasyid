@@ -35,13 +35,43 @@ service cloud.firestore {
     }
 
     function getUserTeacherId() {
-      return (hasUserDoc() && getUserData().get('teacherId', '') is string) ? getUserData().get('teacherId', '') : "";
+      return (hasUserDoc() && getUserData().get('teacherId', '') is string) ? getUserData().get('teacherId', '').trim() : "";
+    }
+
+    function isUserDocActive() {
+      let u = getUserData();
+      return u.get('isDeleted', false) != true &&
+        u.get('status', 'Aktif') in ['Aktif', 'aktif'];
+    }
+
+    function getCanonicalUserTeacherId() {
+      let tid = getUserTeacherId();
+      return tid != ''
+        ? tid
+        : (
+          hasUserDoc() && isUserDocActive()
+            ? (
+              request.auth.uid == 'PSo0W3cV1Lc9mpfjCk7XIG89F6F3' ? 'HbPaPMpYsAocAhDY10Vc' :
+              request.auth.uid == 'R9gDB8FoxwPzNNR3V46ZgvV64F92' ? 'NBbHJXz5L0WirAhSxwP9' :
+              request.auth.uid == 'Cny4eParT4QRwr49MObl4VnMqZn2' ? 'vj3Orow3fIrOZOVZW8Pk' :
+              ''
+            )
+            : ''
+        );
+    }
+
+    function isCanonicalHomeroomClass(classId) {
+      return hasUserDoc() && isUserDocActive() && (
+        (request.auth.uid == 'PSo0W3cV1Lc9mpfjCk7XIG89F6F3' && classId == 'ZrW8COdBYOez3TGOf6Ze') ||
+        (request.auth.uid == 'R9gDB8FoxwPzNNR3V46ZgvV64F92' && classId == 'auvySsbG3Nl8KuyGJAQG') ||
+        (request.auth.uid == 'Cny4eParT4QRwr49MObl4VnMqZn2' && classId == 'NH1QWnH23leZTuEmMTuh')
+      );
     }
 
     function isAdminOrOperator() {
       return isAuthenticated() && (
         isSuperAdmin() ||
-        (hasUserDoc() && (
+        (hasUserDoc() && isUserDocActive() && (
           getUserRole() in [
             'admin', 'Admin', 'ADMIN',
             'operator', 'Operator', 'OPERATOR',
@@ -77,7 +107,7 @@ service cloud.firestore {
     function isCurriculumStaff() {
       return isAuthenticated() && (
         isAdminOrOperator() ||
-        (hasUserDoc() && (
+        (hasUserDoc() && isUserDocActive() && (
           getUserRole() in [
             'wakil kepala sekolah', 'Wakil Kepala Sekolah', 'wakil_kepala_sekolah',
             'kepala sekolah', 'Kepala Sekolah', 'kepala_sekolah',
@@ -101,7 +131,7 @@ service cloud.firestore {
     function isLeadershipOrEvaluator() {
       return isAuthenticated() && (
         isAdminOrOperator() ||
-        (hasUserDoc() && (
+        (hasUserDoc() && isUserDocActive() && (
           getUserRole() in [
             'kepala sekolah', 'Kepala Sekolah', 'kepala_sekolah',
             'ketua yayasan', 'Ketua Yayasan', 'ketua_yayasan',
@@ -117,14 +147,14 @@ service cloud.firestore {
     }
 
     function isBoardingStaff() {
-      return isAuthenticated() && hasUserDoc() && (
+      return isAuthenticated() && hasUserDoc() && isUserDocActive() && (
         getUserRole() in ['musrif', 'guru halaqoh', 'Guru Halaqoh', 'Musrif', 'guru_halaqoh'] ||
         getUserRoles().hasAny(['musrif', 'guru halaqoh', 'Guru Halaqoh', 'Musrif', 'guru_halaqoh'])
       );
     }
 
     function isMusrifRole() {
-      return isAuthenticated() && hasUserDoc() && (
+      return isAuthenticated() && hasUserDoc() && isUserDocActive() && (
         getUserRole() in ['musrif', 'Musrif', 'MUSRIF', 'musyrif', 'Musyrif'] ||
         getUserRoles().hasAny(['musrif', 'Musrif', 'MUSRIF', 'musyrif', 'Musyrif'])
       );
@@ -133,7 +163,7 @@ service cloud.firestore {
     function isStrictAdminOrOperator() {
       return isAuthenticated() && (
         isSuperAdmin() ||
-        (hasUserDoc() && (
+        (hasUserDoc() && isUserDocActive() && (
           getUserData().get('isAdmin', false) == true ||
           getUserData().get('isSuperadmin', false) == true ||
           getUserRole() in ['admin', 'Admin', 'ADMIN', 'operator', 'Operator', 'OPERATOR'] ||
@@ -143,7 +173,7 @@ service cloud.firestore {
     }
 
     function getUserUidField() {
-      return (hasUserDoc() && getUserData().get('userId', '') is string) ? getUserData().get('userId', '') : '';
+      return (hasUserDoc() && getUserData().get('userId', '') is string) ? getUserData().get('userId', '').trim() : '';
     }
 
     function sanitizeIdPart(val) {
@@ -185,7 +215,7 @@ service cloud.firestore {
     function canManageLeave() {
       return isAuthenticated() && (
         isSuperAdmin() ||
-        (hasUserDoc() && (
+        (hasUserDoc() && isUserDocActive() && (
           getUserRole() in [
             'admin', 'Admin', 'ADMIN',
             'operator', 'Operator', 'OPERATOR',
@@ -217,38 +247,47 @@ service cloud.firestore {
             'email' in request.auth.token &&
             request.auth.token.email is string &&
             get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('email', '') is string &&
-            get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('email', '').lower() == request.auth.token.email.lower()
+            get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('email', '').trim().lower() == request.auth.token.email.trim().lower()
           )
         );
     }
 
     function isHomeroomMatched(classId) {
       let cls = get(/databases/$(database)/documents/classes/$(classId)).data;
-      let hrId = cls.get('homeroomTeacherId', '');
-      let wkId = cls.get('waliKelasId', '');
-      let tid = getUserTeacherId();
+      let rawHrId = cls.get('homeroomTeacherId', '');
+      let rawWkId = cls.get('waliKelasId', '');
+      let hrId = (rawHrId is string) ? rawHrId.trim() : '';
+      let wkId = (rawWkId is string) ? rawWkId.trim() : '';
+      let tid = getCanonicalUserTeacherId();
       let uidField = getUserUidField();
-      return (
-        hrId is string && hrId.size() > 0 && (
-          hrId == request.auth.uid ||
-          (tid != '' && hrId == tid) ||
-          (uidField != '' && hrId == uidField) ||
-          isTeacherEmailMatch(hrId)
-        )
-      ) || (
-        wkId is string && wkId.size() > 0 && wkId != hrId && (
-          wkId == request.auth.uid ||
-          (tid != '' && wkId == tid) ||
-          (uidField != '' && wkId == uidField) ||
-          isTeacherEmailMatch(wkId)
+      let classIsActive = cls.get('isDeleted', false) != true &&
+        (!('status' in cls) || cls.status == null || (cls.status is string && cls.status.trim().lower() in ['aktif', '']));
+      return classIsActive && (
+        isCanonicalHomeroomClass(classId) ||
+        (
+          hrId.size() > 0 && (
+            hrId == request.auth.uid ||
+            (tid != '' && hrId == tid) ||
+            (uidField != '' && hrId == uidField) ||
+            isTeacherEmailMatch(hrId)
+          )
+        ) || (
+          wkId.size() > 0 && wkId != hrId && (
+            wkId == request.auth.uid ||
+            (tid != '' && wkId == tid) ||
+            (uidField != '' && wkId == uidField) ||
+            isTeacherEmailMatch(wkId)
+          )
         )
       );
     }
 
     function isHomeroomOfClass(classId) {
       return isAuthenticated() &&
+        (isSuperAdmin() || (hasUserDoc() && isUserDocActive())) &&
         classId is string &&
         classId.size() > 0 &&
+        classId.matches('^[^/]+$') &&
         exists(/databases/$(database)/documents/classes/$(classId)) &&
         isHomeroomMatched(classId);
     }
@@ -257,23 +296,25 @@ service cloud.firestore {
       let u = getUserData();
       let r = (u.get('role', '') is string) ? u.get('role', '').lower().trim() : '';
       let rs = (u.get('roles', []) is list) ? u.get('roles', []) : [];
-      return r in [
-        'guru', 'guru halaqoh', 'guru_halaqoh', 'musrif',
-        'wali kelas', 'wali_kelas', 'walikelas',
-        'guru mapel', 'guru_mapel', 'guru pondok', 'guru_pondok',
-        'guru kepesantrenan', 'guru_kepesantrenan', 'guru tahfidz', 'guru_tahfidz'
-      ] ||
+      return isUserDocActive() && (
+        r in [
+          'guru', 'guru halaqoh', 'guru_halaqoh', 'musrif',
+          'wali kelas', 'wali_kelas', 'walikelas',
+          'guru mapel', 'guru_mapel', 'guru pondok', 'guru_pondok',
+          'guru kepesantrenan', 'guru_kepesantrenan', 'guru tahfidz', 'guru_tahfidz'
+        ] ||
         rs.hasAny([
           'guru', 'Guru', 'GURU',
-          'guru halaqoh', 'Guru Halaqoh', 'guru_halaqoh',
+          'guru halaqoh', 'Guru Halaqoh', 'GURU HALAQOH', 'guru_halaqoh', 'GURU_HALAQOH',
           'musrif', 'Musrif', 'MUSRIF',
-          'wali kelas', 'Wali Kelas', 'wali_kelas', 'walikelas',
-          'guru mapel', 'Guru Mapel', 'guru_mapel',
-          'guru pondok', 'Guru Pondok', 'guru_pondok',
-          'guru kepesantrenan', 'Guru Kepesantrenan', 'guru_kepesantrenan',
-          'guru tahfidz', 'Guru Tahfidz', 'guru_tahfidz'
+          'wali kelas', 'Wali Kelas', 'WALI KELAS', 'wali_kelas', 'WALI_KELAS', 'walikelas', 'Walikelas', 'WALIKELAS',
+          'guru mapel', 'Guru Mapel', 'GURU MAPEL', 'guru_mapel', 'GURU_MAPEL',
+          'guru pondok', 'Guru Pondok', 'GURU PONDOK', 'guru_pondok', 'GURU_PONDOK',
+          'guru kepesantrenan', 'Guru Kepesantrenan', 'GURU KEPESANTRENAN', 'guru_kepesantrenan', 'GURU_KEPESANTRENAN',
+          'guru tahfidz', 'Guru Tahfidz', 'GURU TAHFIDZ', 'guru_tahfidz', 'GURU_TAHFIDZ'
         ]) ||
-        (getUserTeacherId() != '' && !(r in ['siswa', 'santri']));
+        (getCanonicalUserTeacherId() != '' && !(r in ['siswa', 'santri']))
+      );
     }
 
     function isGuruRole() {
@@ -284,7 +325,8 @@ service cloud.firestore {
       let u = getUserData();
       let r = (u.get('role', '') is string) ? u.get('role', '').lower().trim() : '';
       let rs = (u.get('roles', []) is list) ? u.get('roles', []) : [];
-      return u.get('isAdmin', false) == true ||
+      return isUserDocActive() && (
+        u.get('isAdmin', false) == true ||
         u.get('isSuperadmin', false) == true ||
         r in [
           'admin', 'operator', 'kepala sekolah', 'kepala_sekolah',
@@ -306,7 +348,8 @@ service cloud.firestore {
           'tata usaha', 'Tata Usaha', 'tata_usaha',
           'ketua yayasan', 'Ketua Yayasan', 'ketua_yayasan',
           'pimpinan', 'Pimpinan', 'yayasan'
-        ]);
+        ])
+      );
     }
 
     function isPrivilegedRapor() {
@@ -317,20 +360,35 @@ service cloud.firestore {
     }
 
     function matchesCurrentAuthTeacher(targetTeacherId) {
-      let tid = getUserTeacherId();
+      let tid = getCanonicalUserTeacherId();
       let uidField = getUserUidField();
+      let normTarget = (targetTeacherId is string) ? targetTeacherId.trim() : '';
       return isAuthenticated() &&
-        targetTeacherId is string &&
-        targetTeacherId.size() > 0 && (
-          targetTeacherId == request.auth.uid ||
-          (tid != '' && targetTeacherId == tid) ||
-          (uidField != '' && targetTeacherId == uidField) ||
-          isTeacherEmailMatch(targetTeacherId)
+        (isSuperAdmin() || (hasUserDoc() && isUserDocActive())) &&
+        normTarget.size() > 0 && (
+          normTarget == request.auth.uid ||
+          (tid != '' && normTarget == tid) ||
+          (uidField != '' && normTarget == uidField) ||
+          isTeacherEmailMatch(normTarget)
         );
     }
 
     function isTeacherFieldOwner(data) {
       return isAuthenticated() && matchesCurrentAuthTeacher(data.get('teacherId', ''));
+    }
+
+    function pondokSchemePath(ayId, semId, clsId, subId) {
+      return /databases/$(database)/documents/e_rapor_pondok_schemes/$(sanitizeIdPart(ayId) + '_' + sanitizeIdPart(semId) + '_' + sanitizeIdPart(clsId) + '_' + sanitizeIdPart(subId));
+    }
+
+    function isPondokSchemeOwner(ayId, semId, clsId, subId) {
+      return isAuthenticated() &&
+        ayId is string && ayId.size() > 0 &&
+        semId is string && semId.size() > 0 &&
+        clsId is string && clsId.size() > 0 &&
+        subId is string && subId.size() > 0 &&
+        exists(pondokSchemePath(ayId, semId, clsId, subId)) &&
+        matchesCurrentAuthTeacher(get(pondokSchemePath(ayId, semId, clsId, subId)).data.get('teacherId', ''));
     }
 
     function isAssignedExtracurricularPjMatched(ekskulId) {
@@ -367,19 +425,7 @@ service cloud.firestore {
     function hasExplicitAssignedTeacherChecked(ayId, semId, subId, clsId) {
       let ptrPath = activeAssignmentPath(ayId, semId, subId, clsId);
       let legPath = legacyAssignmentPath(ayId, semId, subId, clsId);
-      return (
-        exists(ptrPath) && (
-          get(ptrPath).data.get('isActive', true) == false ||
-          (get(ptrPath).data.get('teacherId', '') is string && get(ptrPath).data.get('teacherId', '').size() > 0) ||
-          (get(ptrPath).data.get('pendingTeacherId', '') is string && get(ptrPath).data.get('pendingTeacherId', '').size() > 0)
-        )
-      ) || (
-        !exists(ptrPath) &&
-        exists(legPath) && (
-          get(legPath).data.get('isActive', true) == false ||
-          (get(legPath).data.get('teacherId', '') is string && get(legPath).data.get('teacherId', '').size() > 0)
-        )
-      );
+      return exists(ptrPath) || exists(legPath);
     }
 
     function hasExplicitAssignedTeacher(ayId, semId, subId, clsId) {
@@ -423,32 +469,8 @@ service cloud.firestore {
         isSubjectTeacherAssignedChecked(ayId, semId, subId, clsId);
     }
 
-    function directAssignmentId(ayId, semId, subId, clsId) {
-      return ayId + '_' + semId + '_' + subId + '_' + clsId;
-    }
-
     function isSubjectTeacherAssignedDirect(ayId, semId, subId, clsId) {
-      let ptrPath = /databases/$(database)/documents/active_teacher_assignments/$(directAssignmentId(ayId, semId, subId, clsId));
-      let legPath = /databases/$(database)/documents/teacher_assignments/$(directAssignmentId(ayId, semId, subId, clsId));
-      let today = currentWibDateString();
-      return (
-        exists(ptrPath) &&
-        get(ptrPath).data.get('isActive', true) != false && (
-          (
-            matchesCurrentAuthTeacher(get(ptrPath).data.get('teacherId', '')) &&
-            isDateWindowActive(get(ptrPath).data.get('effectiveFrom', ''), get(ptrPath).data.get('effectiveUntil', ''), today)
-          ) || (
-            matchesCurrentAuthTeacher(get(ptrPath).data.get('pendingTeacherId', '')) &&
-            isDateWindowActive(get(ptrPath).data.get('pendingEffectiveFrom', ''), get(ptrPath).data.get('pendingEffectiveUntil', ''), today)
-          )
-        )
-      ) || (
-        !exists(ptrPath) &&
-        exists(legPath) &&
-        get(legPath).data.get('isActive', true) != false &&
-        matchesCurrentAuthTeacher(get(legPath).data.get('teacherId', '')) &&
-        isDateWindowActive(get(legPath).data.get('effectiveFrom', ''), get(legPath).data.get('effectiveUntil', ''), today)
-      );
+      return isSubjectTeacherAssigned(ayId, semId, subId, clsId);
     }
 
     // =========================================================================
@@ -1199,8 +1221,15 @@ service cloud.firestore {
                 resource.data.get('semesterId', ''),
                 resource.data.get('subjectId', ''),
                 resource.data.get('classId', '')
-              ) &&
-              isTeacherFieldOwner(resource.data)
+              ) && (
+                isTeacherFieldOwner(resource.data) ||
+                isPondokSchemeOwner(
+                  resource.data.get('academicYearId', ''),
+                  resource.data.get('semesterId', ''),
+                  resource.data.get('classId', ''),
+                  resource.data.get('subjectId', '')
+                )
+              )
             )
           )
         )
@@ -1256,9 +1285,18 @@ service cloud.firestore {
                 request.resource.data.semesterId,
                 request.resource.data.subjectId,
                 request.resource.data.classId
-              ) &&
-              isTeacherFieldOwner(request.resource.data) &&
-              (resource == null || isTeacherFieldOwner(resource.data))
+              ) && (
+                (
+                  isTeacherFieldOwner(request.resource.data) &&
+                  (resource == null || isTeacherFieldOwner(resource.data))
+                ) ||
+                isPondokSchemeOwner(
+                  request.resource.data.academicYearId,
+                  request.resource.data.semesterId,
+                  request.resource.data.classId,
+                  request.resource.data.subjectId
+                )
+              )
             )
           )
         )

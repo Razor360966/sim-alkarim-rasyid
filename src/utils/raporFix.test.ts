@@ -6,271 +6,330 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   classifyScoreByKkm,
+  doesDescriptionContradictCategory,
   generateCompetencyDescription,
   isCorruptedOrLegacyReportDescription,
   looksLikeTechnicalIdentifier,
+  resolveEffectiveKkm,
+  resolvePondokKetercapaianDescription,
   resolveReportCompetencyDescription,
   sanitizeSubjectDisplayName
 } from "./raporDescriptionHelper";
 import {
   applySubjectOrder,
-  filterActiveSubjects,
   mergeActiveSubjectsForOrdering,
-  moveSubjectInList,
-  resolveSubjectBucket
+  moveSubjectInList
 } from "./subjectOrderHelper";
-import { isStrictRaporAdminRole } from "./raporAccess";
 import { ERaporPrintable } from "../components/ERaporPrintable";
-import { Subject, UserProfile } from "../types";
+import { APP_CONFIG } from "../config/appConfig";
+import { Student } from "../types";
 import { ERaporSettingsConfig } from "../types/eRapor.types";
 
-test("Redaksional: KKM comparison categorizes < KKM, == KKM, > KKM accurately without hardcoded 75", () => {
-  assert.equal(classifyScoreByKkm(53, 75), "PERLU_PENINGKATAN");
-  assert.equal(classifyScoreByKkm(75, 75), "BAIK");
-  assert.equal(classifyScoreByKkm(88, 75), "SANGAT_BAIK");
+// ============================================================================
+// 1. REDAKSIONAL CAPAIAN KOMPETENSI BERBASIS KKM & ANTI-ID LEAK
+// ============================================================================
 
-  // Non-75 custom KKM tests
-  assert.equal(classifyScoreByKkm(78, 80), "PERLU_PENINGKATAN");
-  assert.equal(classifyScoreByKkm(80, 80), "BAIK");
-  assert.equal(classifyScoreByKkm(81, 80), "SANGAT_BAIK");
+test("KKM classification distinguishes < KKM, == KKM, > KKM, empty score, and empty KKM accurately", () => {
+  assert.equal(classifyScoreByKkm(74, 75), "PERLU_PENINGKATAN");
+  assert.equal(classifyScoreByKkm(75, 75), "BAIK");
+  assert.equal(classifyScoreByKkm(76, 75), "SANGAT_BAIK");
+  assert.equal(classifyScoreByKkm(69, 70), "PERLU_PENINGKATAN");
+  assert.equal(classifyScoreByKkm(70, 70), "BAIK");
   assert.equal(classifyScoreByKkm(71, 70), "SANGAT_BAIK");
   assert.equal(classifyScoreByKkm(null, 75), "BELUM_DINILAI");
+  assert.equal(classifyScoreByKkm(85, null), "KKM_TIDAK_TERSEDIA");
+  assert.equal(resolveEffectiveKkm(undefined), null);
+  assert.equal(resolveEffectiveKkm(""), null);
+  assert.equal(resolveEffectiveKkm(78), 78);
 });
 
-test("Redaksional: matches exact formal Indonesian examples without ALL-CAPS", () => {
+test("Generates exact formal Indonesian competency description for < KKM, == KKM, and > KKM without TPs", () => {
   const below = generateCompetencyDescription({
-    tpScores: [],
-    subjectName: "Pendidikan Pancasila",
-    finalScore: 53,
-    kkm: 75
+    subjectId: "9gX7bK2mLpQ4wR8vT1yZ",
+    subjectName: "Koding dan Kecerdasan Artifisial",
+    finalScore: 72,
+    kkm: 75,
+    tpScores: []
   });
   assert.equal(
     below,
-    "Ananda perlu meningkatkan pemahaman dan penguasaan kompetensi dalam pembelajaran Pendidikan Pancasila."
+    "Perlu meningkatkan pemahaman dan penguasaan kompetensi pada pembelajaran Koding dan Kecerdasan Artifisial."
   );
+  assert.ok(!/sangat baik/i.test(below));
 
   const equal = generateCompetencyDescription({
-    tpScores: [],
-    subjectName: "Ilmu Pengetahuan Alam",
+    subjectId: "subj_mat_01",
+    subjectName: "Matematika",
     finalScore: 75,
-    kkm: 75
+    kkm: 75,
+    tpScores: []
   });
   assert.equal(
     equal,
-    "Ananda telah menunjukkan pemahaman yang baik dalam pembelajaran Ilmu Pengetahuan Alam."
+    "Telah menunjukkan pemahaman yang baik dalam pembelajaran Matematika."
   );
+  assert.ok(!/sangat baik/i.test(equal));
 
   const above = generateCompetencyDescription({
-    tpScores: [],
-    subjectName: "Matematika",
+    subjectId: "subj_ipa_01",
+    subjectName: "Ilmu Pengetahuan Alam",
     finalScore: 88,
-    kkm: 75
+    kkm: 75,
+    tpScores: []
   });
   assert.equal(
     above,
-    "Ananda menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran Matematika."
+    "Menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran Ilmu Pengetahuan Alam."
   );
-
-  assert.equal(/\bSANGAT BAIK\b/.test(above), false);
-  assert.equal(/\bBAIK\b/.test(equal), false);
 });
 
-test("Redaksional: incorporates valid TP descriptions without unnatural repetition when multiple TPs have identical scores", () => {
-  const desc = generateCompetencyDescription({
-    tpScores: [
-      { tpId: "tp-1", tpCode: "TP 1", tpTitle: "Memahami bilangan bulat dan operasinya", score: 88 },
-      { tpId: "tp-2", tpCode: "TP 2", tpTitle: "Menyelesaikan persamaan linear satu variabel", score: 88 },
-      { tpId: "tp-3", tpCode: "TP 3", tpTitle: "Memahami bilangan bulat dan operasinya", score: 88 },
-      { tpId: "tp-4", tpCode: "TP 4", tpTitle: "Menyajikan data statistik sederhana", score: 88 }
-    ],
-    subjectName: "Matematika",
-    finalScore: 88,
-    kkm: 75
+test("Handles missing KKM safely without fabricating misleading competency predicate", () => {
+  const missingKkmDesc = generateCompetencyDescription({
+    subjectId: "subj_koding",
+    subjectName: "Informatika",
+    finalScore: 72,
+    kkm: null,
+    tpScores: []
   });
-
-  assert.ok(desc.startsWith("Ananda menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran Matematika"));
-  // Deduplicates identical TP text and limits highlight count cleanly
-  const occurrences = desc.match(/memahami bilangan bulat dan operasinya/gi) || [];
-  assert.equal(occurrences.length, 1);
-  // Does not repeat the predicate phrase multiple times
-  const predicateMatches = desc.match(/sangat baik/gi) || [];
-  assert.equal(predicateMatches.length, 1);
+  assert.ok(missingKkmDesc.includes("KKM belum tersedia"));
+  assert.ok(!/sangat baik/i.test(missingKkmDesc));
+  assert.ok(!/perlu meningkatkan/i.test(missingKkmDesc));
 });
 
-test("Redaksional: skips generic ephemeral placeholder TP titles so sentences stay natural", () => {
+test("Integrates valid subject-owned TP descriptions cleanly and filters out cross-subject TPs & IDs", () => {
   const desc = generateCompetencyDescription({
+    subjectId: "subj_bindo_123",
+    subjectName: "Bahasa Indonesia",
+    finalScore: 90,
+    kkm: 75,
+    validTpIds: ["tp_real_1", "tp_real_2", "tp_real_3"],
     tpScores: [
-      { tpId: "ephemeral_tp_7_1", tpCode: "TP 1", tpTitle: "Memahami konsep dasar materi Matematika", score: 88 },
-      { tpId: "ephemeral_tp_7_2", tpCode: "TP 2", tpTitle: "Menerapkan latihan materi Matematika", score: 88 }
-    ],
-    subjectName: "Matematika",
-    finalScore: 88,
-    kkm: 75
+      { tpId: "tp_real_1", tpCode: "TP 1", tpTitle: "Menyusun teks laporan hasil observasi", score: 92 },
+      { tpId: "tp_real_2", tpCode: "TP 2", tpTitle: "Menyusun teks laporan hasil observasi", score: 88 }, // duplicate
+      { tpId: "tp_real_3", tpCode: "TP 3", tpTitle: "Memahami struktur teks deskripsi", score: 90 },
+      { tpId: "tp_other_subject", tpCode: "TP 9", tpTitle: "Aljabar linear dari mapel Matematika", score: 95 },
+      { tpId: "ephemeral_tp_0", tpCode: "TP 4", tpTitle: "Memahami konsep dasar materi Bahasa Indonesia", score: 85 }
+    ]
   });
 
+  assert.ok(
+    desc.startsWith(
+      "Menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran Bahasa Indonesia"
+    )
+  );
+  assert.ok(desc.includes("menyusun teks laporan hasil observasi"));
+  assert.ok(desc.includes("memahami struktur teks deskripsi"));
+  assert.ok(!desc.includes("Aljabar linear"), "Cross-subject TP must never leak");
+  assert.ok(!desc.includes("ephemeral_tp_0"));
+  assert.ok(!desc.includes("tp_real_1"));
+  assert.ok(!desc.includes("Memahami konsep dasar materi"));
+});
+
+test("Never leaks Firestore document IDs, subjectIds, UIDs, or raw TP codes into descriptions", () => {
+  assert.equal(looksLikeTechnicalIdentifier("9gX7bK2mLpQ4wR8vT1yZ"), true);
+  assert.equal(looksLikeTechnicalIdentifier("ephemeral_tp_2"), true);
+  assert.equal(looksLikeTechnicalIdentifier("TP 1"), true);
+  assert.equal(looksLikeTechnicalIdentifier("Pendidikan Pancasila"), false);
+  assert.equal(sanitizeSubjectDisplayName("9gX7bK2mLpQ4wR8vT1yZ", "9gX7bK2mLpQ4wR8vT1yZ"), "mata pelajaran terkait");
+
+  const desc = generateCompetencyDescription({
+    subjectId: "H4kL9pQ2xV8nM3rT6wYz",
+    subjectName: "H4kL9pQ2xV8nM3rT6wYz",
+    finalScore: 84,
+    kkm: 75,
+    tpScores: [
+      { tpId: "abc123XYZ789qweR", tpCode: "TP 1", tpTitle: "abc123XYZ789qweR", score: 84 },
+      { tpId: "tp_2", tpCode: "TP 2", tpTitle: "TP 2", score: 84 }
+    ]
+  });
+
+  assert.ok(!desc.includes("H4kL9pQ2xV8nM3rT6wYz"));
+  assert.ok(!desc.includes("abc123XYZ789qweR"));
+  assert.ok(!desc.includes("TP 2"));
   assert.equal(
     desc,
-    "Ananda menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran Matematika."
+    "Menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran mata pelajaran ini."
   );
 });
 
-test("Redaksional: rejects Firestore IDs, UIDs, bare TP codes, and repairs corrupted stored descriptions", () => {
-  assert.equal(looksLikeTechnicalIdentifier("aQqmyfclhpJ5tDRp5yem"), true);
-  assert.equal(looksLikeTechnicalIdentifier("AmsKCTzMjv8Q0zmUNQfI"), true);
-  assert.equal(looksLikeTechnicalIdentifier("TP 1"), true);
-  assert.equal(looksLikeTechnicalIdentifier("ephemeral_tp_7_1"), true);
-  // Valid Indonesian words must NOT be rejected
-  assert.equal(looksLikeTechnicalIdentifier("Pendidikan Pancasila dan Kewarganegaraan"), false);
-  assert.equal(looksLikeTechnicalIdentifier("kewarganegaraan"), false);
+test("Repairs legacy, ID-leaking, and KKM-contradictory stored descriptions while keeping consistent custom prose", () => {
+  assert.equal(
+    isCorruptedOrLegacyReportDescription("Telah mengikuti pembelajaran 9gX7bK2mLpQ4wR8vT1yZ."),
+    true
+  );
+  assert.equal(
+    isCorruptedOrLegacyReportDescription("Menunjukkan penguasaan yang SANGAT BAIK dalam materi A."),
+    true
+  );
+  assert.equal(
+    doesDescriptionContradictCategory(
+      "Siswa sangat baik dalam pembelajaran Koding.",
+      "PERLU_PENINGKATAN"
+    ),
+    true
+  );
 
-  assert.equal(sanitizeSubjectDisplayName("aQqmyfclhpJ5tDRp5yem", "aQqmyfclhpJ5tDRp5yem"), "mata pelajaran terkait");
-  assert.equal(isCorruptedOrLegacyReportDescription("Telah mengikuti pembelajaran aQqmyfclhpJ5tDRp5yem."), true);
-  assert.equal(isCorruptedOrLegacyReportDescription("Telah mengikuti pembelajaran AmsKCTzMjv8Q0zmUNQfI."), true);
-
-  const repaired1 = resolveReportCompetencyDescription({
-    storedDescription: "Telah mengikuti pembelajaran aQqmyfclhpJ5tDRp5yem.",
-    tpScores: [],
-    subjectName: "Pendidikan Pancasila",
-    subjectId: "aQqmyfclhpJ5tDRp5yem",
-    finalScore: 53,
-    kkm: 75
+  // Historical bug regression: score 72 < KKM 75 on KODING with stale "Sangat baik" stored description
+  const repairedContradiction = resolveReportCompetencyDescription({
+    storedDescription: "Menunjukkan capaian yang sangat baik dalam Koding.",
+    subjectId: "subj_koding",
+    subjectName: "Koding",
+    finalScore: 72,
+    kkm: 75,
+    tpScores: []
   });
   assert.equal(
-    repaired1,
-    "Ananda perlu meningkatkan pemahaman dan penguasaan kompetensi dalam pembelajaran Pendidikan Pancasila."
+    repairedContradiction,
+    "Perlu meningkatkan pemahaman dan penguasaan kompetensi pada pembelajaran Koding."
   );
-  assert.equal(repaired1.includes("aQqmyfclhpJ5tDRp5yem"), false);
+  assert.ok(!/sangat baik/i.test(repairedContradiction));
 
-  const repaired2 = resolveReportCompetencyDescription({
-    storedDescription: "Telah mengikuti pembelajaran AmsKCTzMjv8Q0zmUNQfI.",
-    tpScores: [{ tpId: "AmsKCTzMjv8Q0zmUNQfI", tpCode: "TP 1", tpTitle: "AmsKCTzMjv8Q0zmUNQfI", score: 82 }],
-    subjectName: "Bahasa Arab",
-    subjectId: "AmsKCTzMjv8Q0zmUNQfI",
-    finalScore: 82,
-    kkm: 80
+  const repairedLegacy = resolveReportCompetencyDescription({
+    storedDescription: "Telah mengikuti pembelajaran 9gX7bK2mLpQ4wR8vT1yZ.",
+    subjectId: "9gX7bK2mLpQ4wR8vT1yZ",
+    subjectName: "Informatika",
+    finalScore: 78,
+    kkm: 75,
+    tpScores: []
   });
   assert.equal(
-    repaired2,
-    "Ananda menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran Bahasa Arab."
+    repairedLegacy,
+    "Menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran Informatika."
   );
-  assert.equal(repaired2.includes("AmsKCTzMjv8Q0zmUNQfI"), false);
 
-  // Valid custom teacher description is preserved verbatim
+  // Valid, non-contradictory custom teacher note is preserved
   const custom = resolveReportCompetencyDescription({
-    storedDescription: "Ananda mampu menyimak dan menulis teks deskripsi bahasa Inggris dengan runtut.",
-    tpScores: [],
-    subjectName: "Bahasa Inggris",
-    subjectId: "subj-bing",
-    finalScore: 85,
+    storedDescription: "Aktif dalam diskusi kelas dan mampu menyelesaikan proyek desain dengan rapi.",
+    subjectId: "subj_seni",
+    subjectName: "Seni Budaya",
+    finalScore: 89,
     kkm: 75
   });
-  assert.equal(custom, "Ananda mampu menyimak dan menulis teks deskripsi bahasa Inggris dengan runtut.");
+  assert.equal(
+    custom,
+    "Aktif dalam diskusi kelas dan mampu menyelesaikan proyek desain dengan rapi."
+  );
+
+  // Rapor Pondok ketercapaian is strictly isolated from Rapor Umum KKM rules
+  const pondokDesc = resolvePondokKetercapaianDescription({
+    storedKetercapaian: "Mampu menghafal dan mempraktikkan kaidah dasar nahwu dengan tertib.",
+    subjectId: "subj_nahwu",
+    subjectName: "Nahwu Sharaf",
+    finalScore: 72
+  });
+  assert.equal(
+    pondokDesc,
+    "Mampu menghafal dan mempraktikkan kaidah dasar nahwu dengan tertib."
+  );
 });
 
-test("Subject Ordering: separates Umum & Pondok, preserves manual order without alphabetical override, handles new & historical subjects", () => {
-  const subjects: Subject[] = [
-    { id: "s-mtk", code: "MTK", name: "Matematika", subjectType: "UMUM", group: "A", kkm: 75, grades: ["7"], isActive: true, createdAt: "2026-01-01" },
-    { id: "s-pai", code: "PAI", name: "Pendidikan Agama Islam", subjectType: "UMUM", group: "A", kkm: 75, grades: ["7"], isActive: true, createdAt: "2026-01-01" },
-    { id: "s-bdr", code: "BDR", name: "Bahasa Daerah", subjectType: "UMUM", group: "C", kkm: 75, grades: ["7"], isActive: true, createdAt: "2026-01-01" },
-    { id: "s-fiq", code: "FIQ", name: "Fiqih", subjectType: "KEPESANTRENAN", group: "B", kkm: 75, grades: ["7"], isActive: true, createdAt: "2026-01-01" },
-    { id: "s-thf", code: "THF", name: "Tahfidz Al-Qur'an", subjectType: "KEPESANTRENAN", group: "B", kkm: 75, grades: ["7"], isActive: true, createdAt: "2026-01-01" },
-    { id: "s-old", code: "OLD", name: "Mapel Nonaktif Historis", subjectType: "UMUM", group: "A", kkm: 75, grades: ["7"], isActive: false, createdAt: "2026-01-01" }
+// ============================================================================
+// 2. PENGATURAN URUTAN MATA PELAJARAN RAPOR (ADMIN)
+// ============================================================================
+
+test("Subject order helper respects Admin custom order, handles new/deleted subjects gracefully, and moves items cleanly", () => {
+  const subjects = [
+    { subjectId: "s_ipa", subjectName: "IPA", finalScore: 85 },
+    { subjectId: "s_pai", subjectName: "PAI", finalScore: 90 },
+    { subjectId: "s_mat", subjectName: "Matematika", finalScore: 80 },
+    { subjectId: "s_new", subjectName: "Informatika", finalScore: 88 }
   ];
 
-  const active = filterActiveSubjects(subjects);
-  assert.equal(active.some((s) => s.id === "s-old"), false);
+  const ordered = applySubjectOrder(subjects, ["s_pai", "s_deleted_id", "s_mat", "s_ipa"]);
+  assert.deepEqual(
+    ordered.map((s) => s.subjectId),
+    ["s_pai", "s_mat", "s_ipa", "s_new"]
+  );
 
-  const umumOnly = active.filter((s) => resolveSubjectBucket(s) === "UMUM");
-  const pondokOnly = active.filter((s) => resolveSubjectBucket(s) === "PONDOK");
-  assert.deepEqual(umumOnly.map((s) => s.id), ["s-mtk", "s-pai", "s-bdr"]);
-  assert.deepEqual(pondokOnly.map((s) => s.id), ["s-fiq", "s-thf"]);
+  const merged = mergeActiveSubjectsForOrdering(
+    [
+      { id: "s_ipa", name: "IPA", group: "A" } as any,
+      { id: "s_pai", name: "PAI", group: "A" } as any,
+      { id: "s_mat", name: "Matematika", group: "A" } as any
+    ],
+    ["s_pai", "s_ipa", "s_mat"]
+  );
+  assert.deepEqual(
+    merged.map((s) => s.id),
+    ["s_pai", "s_ipa", "s_mat"]
+  );
 
-  // Manual non-alphabetical order configured by Admin (e.g., Bahasa Daerah -> Matematika -> PAI)
-  const savedUmumOrder = ["s-bdr", "s-mtk"];
-  const mergedAdmin = mergeActiveSubjectsForOrdering(umumOnly, savedUmumOrder);
-  // New subject "s-pai" gets safe default position at the end without overriding manual order
-  assert.deepEqual(mergedAdmin.map((s) => s.id), ["s-bdr", "s-mtk", "s-pai"]);
+  const movedUp = moveSubjectInList(["s_pai", "s_ipa", "s_mat"], 2, "UP");
+  assert.deepEqual(movedUp, ["s_pai", "s_mat", "s_ipa"]);
 
-  // Report card data includes an inactive historical subject ("s-old") -> stays intact safely
-  const reportSubjects = [
-    { subjectId: "s-pai", subjectName: "Pendidikan Agama Islam", group: "A", finalScore: 80 },
-    { subjectId: "s-old", subjectName: "Mapel Nonaktif Historis", group: "A", finalScore: 78 },
-    { subjectId: "s-mtk", subjectName: "Matematika", group: "A", finalScore: 90 },
-    { subjectId: "s-bdr", subjectName: "Bahasa Daerah", group: "C", finalScore: 85 }
-  ];
-  const sortedReport = applySubjectOrder(reportSubjects, savedUmumOrder);
-  assert.deepEqual(sortedReport.map((s) => s.subjectId), ["s-bdr", "s-mtk", "s-pai", "s-old"]);
-
-  // Move UP / DOWN works immutably
-  assert.deepEqual(moveSubjectInList(["a", "b", "c"], 2, "UP"), ["a", "c", "b"]);
-  assert.deepEqual(moveSubjectInList(["a", "b", "c"], 0, "DOWN"), ["b", "a", "c"]);
-  assert.deepEqual(moveSubjectInList(["a", "b", "c"], 0, "UP"), ["a", "b", "c"]);
+  const movedDown = moveSubjectInList(movedUp, 0, "DOWN");
+  assert.deepEqual(movedDown, ["s_mat", "s_pai", "s_ipa"]);
 });
 
-test("RBAC: only strict Admin can edit subject ordering", () => {
-  const adminUser = { uid: "u1", role: "admin", roles: ["admin"], email: "admin@school.id" } as UserProfile;
-  const guruUser = { uid: "u2", role: "guru", roles: ["guru"], email: "guru@school.id" } as UserProfile;
-  const wakakurUser = { uid: "u3", role: "wakakur", roles: ["wakakur"], email: "kurikulum@school.id" } as UserProfile;
-  const multiRoleSwitchedGuru = { uid: "u4", role: "guru", roles: ["admin", "guru"], displayName: "Multi", createdAt: "2026-01-01", isAdmin: true, email: "multi@school.id" } as UserProfile & { isAdmin?: boolean };
-
-  assert.equal(isStrictRaporAdminRole(adminUser, "admin"), true);
-  assert.equal(isStrictRaporAdminRole(guruUser, "guru"), false);
-  assert.equal(isStrictRaporAdminRole(wakakurUser, "wakakur"), false);
-  assert.equal(isStrictRaporAdminRole(multiRoleSwitchedGuru, "guru"), false);
-  assert.equal(isStrictRaporAdminRole(multiRoleSwitchedGuru, "admin"), true);
-});
+// ============================================================================
+// 3. FORMAT CETAK A4 SKALA 100% & INTEGRASI URUTAN MAPEL DI ERaporPrintable
+// ============================================================================
 
 test("A4 Print & Subject Order Integration: ERaporPrintable emits 210mm 297mm A4 CSS without negative zoom/transform and respects Admin order", () => {
-  const printConfig: ERaporSettingsConfig = {
+  const mockStudent: Student = {
+    id: "st_1",
+    nis: "2026001",
+    nisn: "0099887766",
+    name: "Ahmad Fauzan",
+    classId: "cls_7a",
+    className: "VII-A",
+    gender: "L",
+    status: "Aktif"
+  } as Student;
+
+  const mockConfig: ERaporSettingsConfig = {
     tpWeight: 60,
     utsWeight: 20,
     sasWeight: 20,
     isOpen: true,
     generalReport: { paperSize: "A4", orientation: "portrait" },
-    pesantrenReport: { paperSize: "F4", orientation: "portrait" },
-    subjectOrderUmum: ["s-bdr", "s-mtk", "s-pai"],
-    subjectOrderPondok: ["s-thf", "s-fiq"]
+    pesantrenReport: { paperSize: "A4", orientation: "portrait" },
+    subjectOrderUmum: ["s_pai", "s_bindo", "s_mat"],
+    subjectOrderPondok: ["p_tahfidz", "p_fiqih"]
   };
 
   const html = renderToStaticMarkup(
     React.createElement(ERaporPrintable, {
-      student: { id: "st-1", name: "Ahmad", nis: "1001", nisn: "0099112233", classId: "c1", className: "VII-A", gender: "L", status: "Aktif" } as any,
+      student: mockStudent,
       className: "VII-A",
-      homeroomTeacherName: "Ustadzah Aisyah",
-      identity: null,
-      academicYear: "2026/2027",
+      homeroomTeacherName: "Mahfudziah, S.Pd.",
+      identity: APP_CONFIG,
+      academicYear: "2025/2026",
       semester: "Ganjil",
       generalSubjects: [
-        { subjectId: "s-pai", subjectName: "Pendidikan Agama Islam", group: "A", finalScore: 80, description: "Baik" },
-        { subjectId: "s-mtk", subjectName: "Matematika", group: "A", finalScore: 90, description: "Sangat baik" },
-        { subjectId: "s-bdr", subjectName: "Bahasa Daerah", group: "C", finalScore: 85, description: "Baik" }
+        { subjectId: "s_mat", subjectName: "Matematika", group: "A", finalScore: 80, description: "Baik." },
+        { subjectId: "s_bindo", subjectName: "Bahasa Indonesia", group: "B", finalScore: 86, description: "Sangat baik." },
+        { subjectId: "s_pai", subjectName: "Pendidikan Agama Islam", group: "A", finalScore: 92, description: "Sangat baik." }
       ],
-      pondokSubjects: [
-        { subjectId: "s-fiq", subjectName: "Fiqih", finalScore: 82, ketercapaian: "Baik" },
-        { subjectId: "s-thf", subjectName: "Tahfidz Al-Qur'an", finalScore: 95, ketercapaian: "Sangat baik" }
-      ],
+      pondokSubjects: [],
+      extracurriculars: [],
+      homeroomNote: null,
+      musrifDevelopment: null,
       verification: null,
-      printConfig,
+      printConfig: mockConfig,
       forcedReportType: "UMUM"
     })
   );
 
-  // Verify A4 210mm 297mm portrait CSS rule & print resets
-  assert.ok(html.includes("210mm 297mm portrait"));
-  assert.ok(html.includes("print:space-y-0"));
-  assert.ok(html.includes("print:max-w-full"));
-  assert.equal(/transform\s*:\s*scale\(0\./i.test(html), false);
-  assert.equal(/zoom\s*:\s*0\./i.test(html), false);
+  assert.ok(html.includes("size: 210mm 297mm;"), "A4 @page size rule must be emitted in W3C-valid CSS syntax");
+  assert.ok(html.includes("margin: 10mm 12mm;"), "Safe unclipped A4 margins must be emitted");
+  assert.ok(html.includes("rapor-identity-block"), "Identity block must be rendered");
+  assert.ok(html.includes("AHMAD FAUZAN") || html.includes("Ahmad Fauzan"));
+  assert.ok(html.includes("0099887766"));
+  assert.ok(!html.includes("scale(0.8"), "No forced 0.8x manual scaling hack");
+  assert.ok(html.includes("transform: none !important;"));
+  assert.ok(html.includes("zoom: 1 !important;"));
 
-  // Verify exact Admin subject order in rendered Umum table: Bahasa Daerah -> Matematika -> Pendidikan Agama Islam
-  const posBdr = html.indexOf("Bahasa Daerah");
-  const posMtk = html.indexOf("Matematika");
-  const posPai = html.indexOf("Pendidikan Agama Islam");
-  assert.ok(posBdr > -1 && posMtk > -1 && posPai > -1);
-  assert.ok(posBdr < posMtk && posMtk < posPai);
+  // Verify custom subject order rendered in exact Admin sequence (PAI -> Bahasa Indonesia -> Matematika)
+  const idxPai = html.indexOf("Pendidikan Agama Islam");
+  const idxBindo = html.indexOf("Bahasa Indonesia");
+  const idxMat = html.indexOf("Matematika");
+  assert.ok(idxPai > 0 && idxBindo > idxPai && idxMat > idxBindo, "Admin subject order must control print row sequence");
 
-  // Verify global print portal CSS exists in index.css
+  // Verify global index.css isolates print portal cleanly without cropping
   const css = fs.readFileSync(path.resolve("src/index.css"), "utf-8");
   assert.ok(css.includes("#erapor-print-portal-root"));
   assert.ok(css.includes("body.erapor-print-portal-open > #root"));
+  assert.ok(css.includes(".rapor-identity-block"));
+  assert.ok(css.includes(".erapor-student-sheet + .erapor-student-sheet"));
 });

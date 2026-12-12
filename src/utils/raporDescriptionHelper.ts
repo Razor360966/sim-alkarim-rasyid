@@ -1,19 +1,24 @@
 import { ERaporAssessmentTpItem } from "../types/eRapor.types";
 
-export type CompetencyCategory = "PERLU_PENINGKATAN" | "BAIK" | "SANGAT_BAIK" | "BELUM_DINILAI";
-
-const DEFAULT_FALLBACK_KKM = 75;
+export type CompetencyCategory =
+  | "PERLU_PENINGKATAN"
+  | "BAIK"
+  | "SANGAT_BAIK"
+  | "BELUM_DINILAI"
+  | "KKM_TIDAK_TERSEDIA";
 
 /**
- * Resolves a valid numeric KKM (0-100), falling back safely only when subject KKM is unavailable.
+ * Resolves a valid numeric KKM (0-100).
+ * Returns null when KKM is genuinely absent/invalid so callers never silently
+ * fabricate a misleading competency predicate without an actual subject KKM.
  */
-export function resolveEffectiveKkm(rawKkm?: number | string | null): number {
+export function resolveEffectiveKkm(rawKkm?: number | string | null): number | null {
   if (rawKkm === null || rawKkm === undefined || rawKkm === "") {
-    return DEFAULT_FALLBACK_KKM;
+    return null;
   }
   const num = Number(rawKkm);
   if (!Number.isFinite(num) || num < 0 || num > 100) {
-    return DEFAULT_FALLBACK_KKM;
+    return null;
   }
   return num;
 }
@@ -58,12 +63,15 @@ export function looksLikeTechnicalIdentifier(
     const hasDigit = /\d/.test(value);
     const hasLower = /[a-z]/.test(value);
     const hasUpper = /[A-Z]/.test(value);
-    if (/^[A-Za-z0-9_-]{12,}$/.test(value) && ((hasLower && hasUpper) || (hasDigit && (hasLower || hasUpper)) || value.includes("_"))) {
+    if (
+      /^[A-Za-z0-9_-]{12,}$/.test(value) &&
+      ((hasLower && hasUpper) || (hasDigit && (hasLower || hasUpper)) || value.includes("_"))
+    ) {
       return true;
     }
   }
 
-  // Any embedded Firestore-like random token inside text (e.g., 16+ chars with mixed case + digit or 18+ alphanumeric mixed case)
+  // Any embedded Firestore-like random token inside text (e.g., 14+ chars mixed case + digit or 16+ mixed case)
   const tokens = value.split(/[\s.,;:!?()[\]"']+/).filter(Boolean);
   for (const tok of tokens) {
     if (tok.length >= 14 && /^[A-Za-z0-9_-]+$/.test(tok)) {
@@ -146,6 +154,17 @@ export function isCorruptedOrLegacyReportDescription(
     return true;
   }
 
+  // Older auto-generated templates (including previous "Ananda ..." phrasing) should be refreshed
+  // so every report reflects the current canonical KKM rules and phrasing.
+  if (
+    /^Ananda\s+(perlu meningkatkan|telah menunjukkan|menunjukkan penguasaan)/i.test(text) ||
+    /^(Perlu meningkatkan pemahaman dan penguasaan kompetensi|Telah menunjukkan pemahaman yang baik|Menunjukkan penguasaan kompetensi yang sangat baik)\s+(pada|dalam)\s+pembelajaran\b/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
   // Technical identifiers / Firestore auto-IDs / UIDs / bare TP codes
   if (looksLikeTechnicalIdentifier(text, knownIds)) {
     return true;
@@ -155,25 +174,69 @@ export function isCorruptedOrLegacyReportDescription(
 }
 
 /**
+ * Detects whether a stored description contradicts the actual finalScore vs KKM category.
+ * Prevents stale/misaligned descriptions (e.g., score 72 < KKM 75 claiming "sangat baik").
+ */
+export function doesDescriptionContradictCategory(
+  description: string | null | undefined,
+  category: CompetencyCategory
+): boolean {
+  const text = (description || "").trim();
+  if (!text) return true;
+
+  const claimsSangatBaik =
+    /\bsangat\s+baik\b|\bsangat\s+menguasai\b|\bsangat\s+mahir\b|\bsangat\s+tinggi\b/i.test(text);
+  const claimsBaikTuntas =
+    /\bpemahaman\s+yang\s+baik\b|\bpenguasaan\s+(yang\s+)?baik\b|\bkompetensi\s+yang\s+baik\b|\btelah\s+tuntas\b/i.test(
+      text
+    );
+  const claimsPerluPeningkatan =
+    /\bperlu\s+meningkatkan\b|\bperlu\s+bimbingan\b|\bbelum\s+tuntas\b|\bkurang\s+memahami\b/i.test(
+      text
+    );
+
+  if (category === "BELUM_DINILAI" || category === "KKM_TIDAK_TERSEDIA") {
+    return claimsSangatBaik || claimsBaikTuntas || claimsPerluPeningkatan;
+  }
+  if (category === "PERLU_PENINGKATAN") {
+    // Score < KKM must NEVER claim "Sangat Baik" or full "Baik / Tuntas"
+    return claimsSangatBaik || claimsBaikTuntas;
+  }
+  if (category === "BAIK") {
+    // Score == KKM must NEVER claim "Sangat Baik" or "Perlu Meningkatkan"
+    return claimsSangatBaik || claimsPerluPeningkatan;
+  }
+  if (category === "SANGAT_BAIK") {
+    // Score > KKM must NEVER claim overall "Perlu Meningkatkan" / "Belum Tuntas"
+    return claimsPerluPeningkatan;
+  }
+  return false;
+}
+
+/**
  * Classifies finalScore against the subject's effective KKM.
  */
 export function classifyScoreByKkm(
   finalScore: number | null | undefined,
-  kkm: number
+  kkm: number | null | undefined
 ): CompetencyCategory {
   if (finalScore === null || finalScore === undefined || !Number.isFinite(Number(finalScore))) {
     return "BELUM_DINILAI";
   }
+  const effectiveKkm = resolveEffectiveKkm(kkm);
+  if (effectiveKkm === null) {
+    return "KKM_TIDAK_TERSEDIA";
+  }
   const score = Number(finalScore);
-  if (score < kkm) return "PERLU_PENINGKATAN";
-  if (score === kkm) return "BAIK";
+  if (score < effectiveKkm) return "PERLU_PENINGKATAN";
+  if (score === effectiveKkm) return "BAIK";
   return "SANGAT_BAIK";
 }
 
 function formatTopicPhrase(rawTitle: string): string {
   const cleaned = rawTitle.trim().replace(/\.+$/, "");
   if (!cleaned) return "";
-  // Preserve uppercase acronyms (e.g., "Pancasila", "IPA", "Al-Qur'an", "KKM")
+  // Preserve uppercase acronyms (e.g., "Pancasila", "IPA", "Al-Qur'an", "KKM", "HTML")
   const firstWord = cleaned.split(/\s+/)[0] || "";
   if (firstWord.length > 1 && firstWord === firstWord.toUpperCase()) {
     return cleaned;
@@ -188,20 +251,68 @@ function joinTopicsNatural(topics: string[]): string {
   return `${topics.slice(0, -1).join(", ")}, serta ${topics[topics.length - 1]}`;
 }
 
+export interface ExtendedTpScoreItem extends ERaporAssessmentTpItem {
+  subjectId?: string;
+}
+
 /**
- * Generates formal, communicative Indonesian report card description based on:
- * - finalScore vs actual subject KKM
+ * Filters TP items to strictly those belonging to the target subjectId (when ownership metadata
+ * or validTpIds are provided), preventing cross-subject TP contamination.
+ */
+export function filterTpItemsForSubject(
+  tpScores: ExtendedTpScoreItem[] | null | undefined,
+  subjectId?: string | null,
+  validTpIds?: Set<string> | string[] | null
+): ExtendedTpScoreItem[] {
+  const items = Array.isArray(tpScores) ? tpScores : [];
+  const allowedSet =
+    validTpIds instanceof Set
+      ? validTpIds
+      : Array.isArray(validTpIds) && validTpIds.length > 0
+      ? new Set(validTpIds)
+      : null;
+
+  return items.filter((item) => {
+    if (!item) return false;
+    // If TP item carries an explicit subjectId, it MUST match this subjectId
+    if (subjectId && item.subjectId && item.subjectId !== subjectId) {
+      return false;
+    }
+    // If authoritative TP IDs for this subject were loaded, exclude TPs from other subjects
+    // (still allow ephemeral_tp_* placeholders to be handled by isValidTpDescription)
+    if (
+      allowedSet &&
+      allowedSet.size > 0 &&
+      item.tpId &&
+      !item.tpId.startsWith("ephemeral_tp_") &&
+      !allowedSet.has(item.tpId)
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * Generates formal, communicative Indonesian Rapor Umum competency description based on:
+ * - finalScore vs actual subject KKM (by subjectId)
  * - sanitized subject name
- * - valid, deduplicated TP descriptions (when available)
+ * - valid, deduplicated, subject-owned TP descriptions (when available)
+ *
+ * Canonical KKM rules:
+ * - finalScore < KKM  => "Perlu meningkatkan pemahaman dan penguasaan kompetensi pada pembelajaran [mapel]."
+ * - finalScore == KKM => "Telah menunjukkan pemahaman yang baik dalam pembelajaran [mapel]."
+ * - finalScore > KKM  => "Menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran [mapel]."
  */
 export function generateCompetencyDescription(params: {
-  tpScores?: ERaporAssessmentTpItem[] | null;
+  tpScores?: ExtendedTpScoreItem[] | null;
   subjectName?: string | null;
   subjectId?: string | null;
   finalScore: number | null | undefined;
   kkm?: number | string | null;
+  validTpIds?: Set<string> | string[] | null;
 }): string {
-  const { tpScores = [], subjectName, subjectId, finalScore, kkm } = params;
+  const { tpScores = [], subjectName, subjectId, finalScore, kkm, validTpIds } = params;
   const effectiveKkm = resolveEffectiveKkm(kkm);
   const category = classifyScoreByKkm(finalScore, effectiveKkm);
 
@@ -211,25 +322,28 @@ export function generateCompetencyDescription(params: {
 
   const cleanSubject = sanitizeSubjectDisplayName(subjectName, subjectId);
   const subjectPart =
-    cleanSubject === "mata pelajaran terkait"
-      ? "mata pelajaran ini"
-      : cleanSubject;
+    cleanSubject === "mata pelajaran terkait" ? "mata pelajaran ini" : cleanSubject;
 
-  // Base formal Indonesian sentence per category
+  if (category === "KKM_TIDAK_TERSEDIA" || effectiveKkm === null) {
+    return `Capaian kompetensi pada pembelajaran ${subjectPart} belum dapat ditentukan karena KKM belum tersedia.`;
+  }
+
+  // Canonical formal Indonesian base sentence per KKM category
   const baseSentence =
     category === "PERLU_PENINGKATAN"
-      ? `Ananda perlu meningkatkan pemahaman dan penguasaan kompetensi dalam pembelajaran ${subjectPart}`
+      ? `Perlu meningkatkan pemahaman dan penguasaan kompetensi pada pembelajaran ${subjectPart}`
       : category === "BAIK"
-      ? `Ananda telah menunjukkan pemahaman yang baik dalam pembelajaran ${subjectPart}`
-      : `Ananda menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran ${subjectPart}`;
+      ? `Telah menunjukkan pemahaman yang baik dalam pembelajaran ${subjectPart}`
+      : `Menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran ${subjectPart}`;
 
-  // Extract valid, scored TP items and deduplicate repeated topics
+  // Filter strictly to TPs belonging to this subjectId, then validate and deduplicate
+  const subjectOwnedTps = filterTpItemsForSubject(tpScores, subjectId, validTpIds);
   const knownIds = [
     ...(subjectId ? [subjectId] : []),
-    ...((tpScores || []).map((t) => t?.tpId || "").filter(Boolean))
+    ...subjectOwnedTps.map((t) => t?.tpId || "").filter(Boolean)
   ];
 
-  const validScoredTps = (tpScores || [])
+  const validScoredTps = subjectOwnedTps
     .filter((t) => t && t.score !== null && t.score !== undefined && Number.isFinite(Number(t.score)))
     .filter((t) => isValidTpDescription(t.tpTitle, knownIds))
     .map((t) => ({
@@ -269,7 +383,7 @@ export function generateCompetencyDescription(params: {
         ? `${baseSentence}, khususnya pada materi ${joinTopicsNatural(topStrongTopics)}.`
         : `${baseSentence}.`;
     if (topWeakTopics.length > 0) {
-      sentence += ` Meskipun demikian, Ananda tetap perlu memperkuat penguasaan pada materi ${joinTopicsNatural(topWeakTopics)}.`;
+      sentence += ` Meskipun demikian, tetap perlu memperkuat penguasaan pada materi ${joinTopicsNatural(topWeakTopics)}.`;
     }
     return sentence;
   }
@@ -287,7 +401,7 @@ export function generateCompetencyDescription(params: {
     return `${baseSentence}.`;
   }
 
-  // PERLU_PENINGKATAN
+  // PERLU_PENINGKATAN (score < KKM): never praise as "Sangat Baik"
   if (topWeakTopics.length > 0 && topStrongTopics.length > 0) {
     return `${baseSentence}, terutama pada materi ${joinTopicsNatural(topWeakTopics)}, meskipun telah menunjukkan capaian cukup baik pada materi ${joinTopicsNatural(topStrongTopics)}.`;
   }
@@ -295,28 +409,44 @@ export function generateCompetencyDescription(params: {
     return `${baseSentence}, khususnya pada materi ${joinTopicsNatural(topWeakTopics)}.`;
   }
   if (topStrongTopics.length > 0) {
-    return `${baseSentence}, sementara pada materi ${joinTopicsNatural(topStrongTopics)} telah menunjukkan penguasaan yang cukup baik.`;
+    return `${baseSentence}, sementara pada materi ${joinTopicsNatural(topStrongTopics)} telah menunjukkan capaian yang cukup baik.`;
   }
   return `${baseSentence}.`;
 }
 
 /**
- * Resolves the final report description for display or persistence:
- * preserves valid teacher-written descriptions, and seamlessly replaces empty,
- * ID-leaking, or legacy broken descriptions with clean KKM-based Indonesian prose.
+ * Resolves the final Rapor Umum competency description for display or persistence:
+ * - Always rejects empty, ID-leaking, legacy, or KKM-contradictory stored descriptions
+ * - Preserves genuinely custom teacher-written descriptions ONLY when clean AND consistent with finalScore vs KKM
+ * - Never fabricates descriptions if finalScore or KKM is missing
  */
 export function resolveReportCompetencyDescription(params: {
   storedDescription?: string | null;
-  tpScores?: ERaporAssessmentTpItem[] | null;
+  tpScores?: ExtendedTpScoreItem[] | null;
   subjectName?: string | null;
   subjectId?: string | null;
   finalScore: number | null | undefined;
   kkm?: number | string | null;
+  validTpIds?: Set<string> | string[] | null;
 }): string {
-  const { storedDescription, tpScores, subjectName, subjectId, finalScore, kkm } = params;
+  const { storedDescription, tpScores, subjectName, subjectId, finalScore, kkm, validTpIds } = params;
 
   if (finalScore === null || finalScore === undefined || !Number.isFinite(Number(finalScore))) {
     return "Belum ada penilaian.";
+  }
+
+  const effectiveKkm = resolveEffectiveKkm(kkm);
+  const category = classifyScoreByKkm(finalScore, effectiveKkm);
+
+  if (category === "KKM_TIDAK_TERSEDIA") {
+    return generateCompetencyDescription({
+      tpScores,
+      subjectName,
+      subjectId,
+      finalScore,
+      kkm: null,
+      validTpIds
+    });
   }
 
   const knownIds = [
@@ -325,7 +455,11 @@ export function resolveReportCompetencyDescription(params: {
   ];
 
   const trimmed = (storedDescription || "").trim();
-  if (trimmed && !isCorruptedOrLegacyReportDescription(trimmed, knownIds)) {
+  if (
+    trimmed &&
+    !isCorruptedOrLegacyReportDescription(trimmed, knownIds) &&
+    !doesDescriptionContradictCategory(trimmed, category)
+  ) {
     return trimmed;
   }
 
@@ -334,6 +468,34 @@ export function resolveReportCompetencyDescription(params: {
     subjectName,
     subjectId,
     finalScore,
-    kkm
+    kkm: effectiveKkm,
+    validTpIds
   });
+}
+
+/**
+ * Resolves Ketercapaian Kompetensi specifically for Rapor Pondok.
+ * Preserves teacher-written Pondok ketercapaian and NEVER applies Rapor Umum KKM competency prose.
+ */
+export function resolvePondokKetercapaianDescription(params: {
+  storedKetercapaian?: string | null;
+  subjectName?: string | null;
+  subjectId?: string | null;
+  finalScore: number | null | undefined;
+}): string {
+  const { storedKetercapaian, subjectName, subjectId, finalScore } = params;
+
+  if (finalScore === null || finalScore === undefined || !Number.isFinite(Number(finalScore))) {
+    return "Belum ada penilaian.";
+  }
+
+  const knownIds = subjectId ? [subjectId] : [];
+  const trimmed = (storedKetercapaian || "").trim();
+
+  if (trimmed && trimmed !== "-" && !looksLikeTechnicalIdentifier(trimmed, knownIds)) {
+    return trimmed;
+  }
+
+  const cleanSubject = sanitizeSubjectDisplayName(subjectName, subjectId);
+  return `Deskripsi ketercapaian untuk ${cleanSubject} belum diisi.`;
 }

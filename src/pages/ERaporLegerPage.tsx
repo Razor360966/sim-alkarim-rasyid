@@ -12,6 +12,8 @@ import {
   isPrivilegedRaporRole,
   resolveAuthorizedRaporClasses
 } from "../utils/raporAccess";
+import { formatFirestoreErrorMessage } from "../utils/firestoreError";
+import { isClassStatusActive } from "../utils/homeroomCanonicalBindings";
 import {
   ERaporLegerEntry,
   ERaporLegerSemesterColumn,
@@ -62,6 +64,7 @@ export default function ERaporLegerPage() {
     isHomeroomTeacher,
     assignedClass,
     canonicalTeacherId,
+    extraCandidateIds,
     isLoading: isHomeroomLoading
   } = useHomeroomAssignment();
   const [teacherAllowedSubjectIds, setTeacherAllowedSubjectIds] = useState<string[] | null>(null);
@@ -131,7 +134,7 @@ export default function ERaporLegerPage() {
           subjectService.getSubjects()
         ]);
 
-        const activeClasses = classList.filter(c => c.status === "Aktif" && !c.isDeleted);
+        const activeClasses = classList.filter(c => isClassStatusActive(c));
         setSubjects(subjectList);
 
         if (isWaliKelas) {
@@ -141,7 +144,8 @@ export default function ERaporLegerPage() {
             activeRole,
             allClasses: activeClasses,
             targetAcademicYear: null,
-            canonicalTeacherId
+            canonicalTeacherId,
+            extraCandidateIds
           });
           setClasses(scoped.allowedClasses);
           if (scoped.allowedClasses.length > 0) {
@@ -158,13 +162,13 @@ export default function ERaporLegerPage() {
           // Determine Teacher Allowed Subjects & Classes if Pure Guru Mapel
           if (isPureGuru) {
             const teacherKeys = new Set<string>(
-              [canonicalTeacherId, user?.teacherId, user?.uid, user?.userId]
+              [canonicalTeacherId, user?.teacherId, user?.uid, user?.userId, ...extraCandidateIds]
                 .filter((v): v is string => Boolean(v && v.trim() !== ""))
             );
             const [schedules, assignments, pointers] = await Promise.all([
               scheduleService.getSchedules(),
-              teacherAssignmentService.getTeacherAssignments().catch(() => []),
-              teacherAssignmentService.getActiveTeacherAssignmentPointers().catch(() => [])
+              teacherAssignmentService.getTeacherAssignments(),
+              teacherAssignmentService.getActiveTeacherAssignmentPointers()
             ]);
 
             const todayStr = getTodayDateString();
@@ -183,8 +187,10 @@ export default function ERaporLegerPage() {
               if (!p.classId || !p.subjectId) return;
               explicitPairs.add(`${p.classId}_${p.subjectId}`);
               if (p.isActive === false) return;
-              const matchesPrimary = p.teacherId && teacherKeys.has(p.teacherId) && isWindowActive(p.effectiveFrom, p.effectiveUntil);
-              const matchesPending = p.pendingTeacherId && teacherKeys.has(p.pendingTeacherId) && isWindowActive(p.pendingEffectiveFrom, p.pendingEffectiveUntil);
+              const tid = p.teacherId && p.teacherId.trim() !== "Belum Ditentukan" ? p.teacherId.trim() : "";
+              const ptid = p.pendingTeacherId && p.pendingTeacherId.trim() !== "Belum Ditentukan" ? p.pendingTeacherId.trim() : "";
+              const matchesPrimary = tid !== "" && teacherKeys.has(tid) && isWindowActive(p.effectiveFrom, p.effectiveUntil);
+              const matchesPending = ptid !== "" && teacherKeys.has(ptid) && isWindowActive(p.pendingEffectiveFrom, p.pendingEffectiveUntil);
               if (matchesPrimary || matchesPending) {
                 addPair(p.classId, p.subjectId);
               }
@@ -194,13 +200,16 @@ export default function ERaporLegerPage() {
               if (!a.classId || !a.subjectId) return;
               const pairKey = `${a.classId}_${a.subjectId}`;
               if (explicitPairs.has(pairKey)) return;
-              if (a.isActive !== false && a.teacherId && teacherKeys.has(a.teacherId)) {
+              explicitPairs.add(pairKey);
+              const tid = a.teacherId && a.teacherId.trim() !== "Belum Ditentukan" ? a.teacherId.trim() : "";
+              if (a.isActive !== false && tid !== "" && teacherKeys.has(tid) && isWindowActive(a.effectiveFrom, a.effectiveUntil)) {
                 addPair(a.classId, a.subjectId);
               }
             });
 
             schedules.forEach((s) => {
-              if (!s.classId || !s.subjectId || !s.teacherId || !teacherKeys.has(s.teacherId)) return;
+              const tid = s.teacherId && s.teacherId.trim() !== "Belum Ditentukan" ? s.teacherId.trim() : "";
+              if (!s.classId || !s.subjectId || tid === "" || !teacherKeys.has(tid)) return;
               const pairKey = `${s.classId}_${s.subjectId}`;
               if (!explicitPairs.has(pairKey)) {
                 addPair(s.classId, s.subjectId);
@@ -243,7 +252,7 @@ export default function ERaporLegerPage() {
         }
       } catch (err) {
         console.error("Failed to load Leger master data:", err);
-        toast("Gagal memuat data kelas dan mata pelajaran.", "error");
+        toast(formatFirestoreErrorMessage(err, "memuat data kelas dan mata pelajaran Leger"), "error");
       } finally {
         setIsLoading(false);
       }
@@ -309,7 +318,7 @@ export default function ERaporLegerPage() {
       setLegerStats(res.stats);
     } catch (err: any) {
       console.error("Failed to fetch Leger data:", err);
-      toast(err?.message || "Gagal memuat histori Leger nilai.", "error");
+      toast(formatFirestoreErrorMessage(err, "memuat histori Leger nilai"), "error");
     } finally {
       setIsLoading(false);
     }
