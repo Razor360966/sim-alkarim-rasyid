@@ -56,6 +56,18 @@ import {
   buildClassVerificationDocId,
   buildExtracurricularAssessmentDocId
 } from "../utils/docIdHelper";
+import {
+  classifyFirestoreError,
+  formatFirestoreErrorMessage,
+  isPermissionDeniedFirestoreError
+} from "../utils/firestoreError";
+import { isPrivilegedRaporRoleName } from "../utils/raporAccess";
+import {
+  generateCompetencyDescription,
+  resolveReportCompetencyDescription,
+  sanitizeSubjectDisplayName
+} from "../utils/raporDescriptionHelper";
+import { applySubjectOrder } from "../utils/subjectOrderHelper";
 
 export {
   buildAssessmentDocId,
@@ -77,14 +89,7 @@ const COLLECTION_HISTORICAL_ASSESSMENTS = "e_rapor_historical_assessments";
 const COLLECTION_HISTORICAL_AUDIT_LOGS = "e_rapor_historical_audit_logs";
 
 function isPermissionDeniedError(error: any): boolean {
-  const code = String(error?.code || "").toLowerCase();
-  const msg = String(error?.message || "").toLowerCase();
-  return (
-    code === "permission-denied" ||
-    code.includes("permission-denied") ||
-    msg.includes("missing or insufficient permissions") ||
-    msg.includes("permission-denied")
-  );
+  return isPermissionDeniedFirestoreError(error);
 }
 
 export function validatePondokScheme(scheme: Partial<ERaporPondokScheme>): void {
@@ -530,7 +535,9 @@ export const eRaporService = {
           pimpinanPondokName: data.pimpinanPondokName ?? ssotPimpinanName ?? DEFAULT_RAPOR_SETTINGS.pimpinanPondokName,
           pimpinanPondokTitle: data.pimpinanPondokTitle || ssotPimpinanTitle || DEFAULT_RAPOR_SETTINGS.pimpinanPondokTitle,
           pimpinanPondokNipNiy: data.pimpinanPondokNipNiy ?? ssotPimpinanNip ?? DEFAULT_RAPOR_SETTINGS.pimpinanPondokNipNiy,
-          pimpinanPondokSignatureUrl: data.pimpinanPondokSignatureUrl ?? ssotPimpinanSig ?? DEFAULT_RAPOR_SETTINGS.pimpinanPondokSignatureUrl
+          pimpinanPondokSignatureUrl: data.pimpinanPondokSignatureUrl ?? ssotPimpinanSig ?? DEFAULT_RAPOR_SETTINGS.pimpinanPondokSignatureUrl,
+          subjectOrderUmum: Array.isArray(data.subjectOrderUmum) ? data.subjectOrderUmum : [],
+          subjectOrderPondok: Array.isArray(data.subjectOrderPondok) ? data.subjectOrderPondok : []
         } as ERaporSettingsConfig;
       }
       return {
@@ -540,11 +547,18 @@ export const eRaporService = {
         pimpinanPondokName: ssotPimpinanName || DEFAULT_RAPOR_SETTINGS.pimpinanPondokName,
         pimpinanPondokTitle: ssotPimpinanTitle || DEFAULT_RAPOR_SETTINGS.pimpinanPondokTitle,
         pimpinanPondokNipNiy: ssotPimpinanNip || DEFAULT_RAPOR_SETTINGS.pimpinanPondokNipNiy,
-        pimpinanPondokSignatureUrl: ssotPimpinanSig || DEFAULT_RAPOR_SETTINGS.pimpinanPondokSignatureUrl
+        pimpinanPondokSignatureUrl: ssotPimpinanSig || DEFAULT_RAPOR_SETTINGS.pimpinanPondokSignatureUrl,
+        subjectOrderUmum: [],
+        subjectOrderPondok: []
       };
     } catch (error) {
       console.error("Error fetching e-Rapor settings:", error);
-      return DEFAULT_RAPOR_SETTINGS;
+      throw new Error(
+        formatFirestoreErrorMessage(
+          error,
+          "membaca konfigurasi bobot dan pengaturan e-Rapor"
+        )
+      );
     }
   },
 
@@ -816,31 +830,68 @@ export const eRaporService = {
         new Set((studentIds || []).filter((id): id is string => Boolean(id && id.trim() !== "")))
       );
 
+      if (Array.isArray(studentIds) && uniqueStudentIds.length === 0) {
+        return [];
+      }
+
       if (uniqueStudentIds.length > 0) {
+        const failedDocs: { studentId: string; docId: string; kind: string; error: unknown }[] = [];
         const snaps = await Promise.all(
           uniqueStudentIds.map(async (studentId) => {
-            const rawDocId = `${academicYearId}_${semesterId}_${classId}_${subjectId}_${studentId}`;
-            const sanitizedDocId = buildAssessmentDocId(
+            const docId = buildAssessmentDocId(
               academicYearId,
               semesterId,
               classId,
               subjectId,
               studentId
             );
-            const primaryRef = doc(db, COLLECTION_ASSESSMENTS, rawDocId);
-            const primarySnap = await getDoc(primaryRef);
-            if (primarySnap.exists()) {
-              return primarySnap;
-            }
-            if (sanitizedDocId !== rawDocId) {
-              const sanitizedSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, sanitizedDocId));
-              if (sanitizedSnap.exists()) {
-                return sanitizedSnap;
+            const rawDocId = `${academicYearId}_${semesterId}_${classId}_${subjectId}_${studentId}`;
+            try {
+              const primarySnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, docId));
+              if (primarySnap.exists()) {
+                return primarySnap;
               }
+              if (rawDocId !== docId && !rawDocId.includes("/")) {
+                const rawSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, rawDocId));
+                if (rawSnap.exists()) {
+                  return rawSnap;
+                }
+              }
+              return null;
+            } catch (docErr) {
+              const kind = classifyFirestoreError(docErr);
+              console.error("[eRaporService] Failed reading Umum assessment doc:", {
+                collection: COLLECTION_ASSESSMENTS,
+                docId,
+                rawDocId,
+                studentId,
+                classId,
+                subjectId,
+                errorKind: kind
+              });
+              failedDocs.push({ studentId, docId, kind, error: docErr });
+              return null;
             }
-            return null;
           })
         );
+
+        if (failedDocs.length > 0) {
+          const priorityFail =
+            failedDocs.find((f) => f.kind === "permission-denied") ||
+            failedDocs.find((f) => f.kind === "failed-precondition") ||
+            failedDocs[0];
+          if (priorityFail.kind === "permission-denied") {
+            throw new Error(
+              `Akses ditolak (Missing or insufficient permissions) saat memuat ${failedDocs.length}/${uniqueStudentIds.length} dokumen nilai mata pelajaran. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini.`
+            );
+          }
+          throw new Error(
+            formatFirestoreErrorMessage(
+              priorityFail.error,
+              `memuat daftar nilai mata pelajaran (${failedDocs.length}/${uniqueStudentIds.length} siswa gagal dibaca)`
+            )
+          );
+        }
 
         const results: ERaporAssessment[] = [];
         snaps.forEach((snap) => {
@@ -869,39 +920,31 @@ export const eRaporService = {
       console.error("Error fetching assessments for class & subject:", error);
       if (isPermissionDeniedError(error)) {
         throw new Error(
-          "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai mata pelajaran. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini."
+          error instanceof Error && error.message.includes("Akses ditolak")
+            ? error.message
+            : "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai mata pelajaran. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini."
         );
       }
-      throw error instanceof Error
-        ? error
-        : new Error("Gagal memuat daftar nilai mata pelajaran dari database.");
+      throw new Error(
+        formatFirestoreErrorMessage(error, "memuat daftar nilai mata pelajaran")
+      );
     }
   },
 
-  autoGenerateDescription(tpScores: ERaporAssessmentTpItem[], subjectName: string, finalScore: number | null): string {
-    if (finalScore === null || !tpScores || tpScores.length === 0) return "Belum ada penilaian.";
-
-    const filledTps = tpScores.filter((t) => t.score !== null && t.score !== undefined);
-    if (filledTps.length === 0) return `Telah mengikuti pembelajaran ${subjectName}.`;
-
-    const sorted = [...filledTps].sort((a, b) => (b.score || 0) - (a.score || 0));
-    const highest = sorted[0];
-    const lowest = sorted[sorted.length - 1];
-
-    let desc = "";
-    if (highest && highest.score !== null && highest.score >= 75) {
-      desc += `Menunjukkan penguasaan yang SANGAT BAIK dalam ${highest.tpTitle || highest.tpCode}`;
-    } else if (highest) {
-      desc += `Menunjukkan penguasaan BAIK dalam ${highest.tpTitle || highest.tpCode}`;
-    }
-
-    if (lowest && lowest.score !== null && lowest.score < 75 && lowest.tpCode !== highest?.tpCode) {
-      desc += `, serta perlu peningkatan pendampingan pada ${lowest.tpTitle || lowest.tpCode}.`;
-    } else {
-      desc += `.`;
-    }
-
-    return desc;
+  autoGenerateDescription(
+    tpScores: ERaporAssessmentTpItem[],
+    subjectName: string,
+    finalScore: number | null,
+    kkm?: number | string | null,
+    subjectId?: string | null
+  ): string {
+    return generateCompetencyDescription({
+      tpScores,
+      subjectName,
+      subjectId,
+      finalScore,
+      kkm
+    });
   },
 
   calculateAssessmentResult(
@@ -975,9 +1018,32 @@ export const eRaporService = {
       }
     }
 
+    // Resolve subject name & KKM metadata once per unique subjectId so descriptions never leak subjectId
+    const subjectMetaCache = new Map<string, { name: string; kkm?: number }>();
+    const uniqueSubjectIds = Array.from(
+      new Set(assessments.map((a) => a.subjectId).filter((id): id is string => Boolean(id)))
+    );
+    await Promise.all(
+      uniqueSubjectIds.map(async (subjId) => {
+        try {
+          const sSnap = await getDoc(doc(db, "subjects", subjId));
+          if (sSnap.exists()) {
+            const sData = sSnap.data() as Subject;
+            subjectMetaCache.set(subjId, {
+              name: sData?.name || "",
+              kkm: sData?.kkm
+            });
+          }
+        } catch {
+          // Graceful fallback if master subject lookup is unavailable
+        }
+      })
+    );
+
     const batch = writeBatch(db);
     const nowStr = new Date().toISOString();
     const actorUid = actorMeta?.actorUid || currentUserId;
+    const isPrivilegedActor = isPrivilegedRaporRoleName(actorMeta?.actorRole);
 
     for (const item of assessments) {
       if (!item.academicYearId || !item.semesterId || !item.classId || !item.subjectId || !item.studentId) {
@@ -985,14 +1051,15 @@ export const eRaporService = {
       }
 
       const docId =
-        item.id ||
-        buildAssessmentDocId(
-          item.academicYearId,
-          item.semesterId,
-          item.classId,
-          item.subjectId,
-          item.studentId
-        );
+        item.id && !item.id.includes("/")
+          ? item.id
+          : buildAssessmentDocId(
+              item.academicYearId,
+              item.semesterId,
+              item.classId,
+              item.subjectId,
+              item.studentId
+            );
       const docRef = doc(db, COLLECTION_ASSESSMENTS, docId);
 
       const tpScores: ERaporAssessmentTpItem[] = (item.tpScores || []).map((t) => ({
@@ -1012,7 +1079,32 @@ export const eRaporService = {
 
       const { tpAverage, finalScore, status } = this.calculateAssessmentResult(tpScores, utsScore, sasScore, settings);
 
-      const autoDesc = this.autoGenerateDescription(tpScores, item.subjectId || "Mata Pelajaran", finalScore);
+      const cachedMeta = subjectMetaCache.get(item.subjectId);
+      const resolvedSubjectName = sanitizeSubjectDisplayName(
+        cachedMeta?.name || item.subjectName,
+        item.subjectId
+      );
+      const resolvedDescription = resolveReportCompetencyDescription({
+        storedDescription: item.description,
+        tpScores,
+        subjectName: resolvedSubjectName,
+        subjectId: item.subjectId,
+        finalScore,
+        kkm: cachedMeta?.kkm
+      });
+
+      const rawItemTeacherId =
+        typeof item.teacherId === "string"
+          ? item.teacherId.trim() === "Belum Ditentukan"
+            ? ""
+            : item.teacherId.trim()
+          : undefined;
+      const resolvedTeacherId =
+        rawItemTeacherId !== undefined
+          ? rawItemTeacherId
+          : isPrivilegedActor
+          ? ""
+          : currentUserId;
 
       const payload: ERaporAssessment = {
         academicYearId: item.academicYearId,
@@ -1022,14 +1114,14 @@ export const eRaporService = {
         studentId: item.studentId,
         studentName: item.studentName || "",
         studentNis: item.studentNis || "",
-        teacherId: item.teacherId || currentUserId,
+        teacherId: resolvedTeacherId,
         tpScores,
         utsScore,
         sasScore,
         tpAverage,
         finalScore,
         status,
-        description: item.description && item.description.trim() !== "" ? item.description : autoDesc,
+        description: resolvedDescription,
         updatedAt: nowStr,
         updatedBy: currentUserName,
         updatedByUid: actorUid
@@ -1104,16 +1196,17 @@ export const eRaporService = {
           "Akses ditolak (Missing or insufficient permissions) saat membaca skema penilaian Pondok. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini."
         );
       }
-      throw error instanceof Error
-        ? error
-        : new Error("Gagal membaca skema penilaian Pondok dari database.");
+      throw new Error(
+        formatFirestoreErrorMessage(error, "membaca skema penilaian Pondok")
+      );
     }
   },
 
   async savePondokScheme(
     schemeData: Omit<ERaporPondokScheme, "id" | "createdAt" | "updatedAt"> & { id?: string },
     _currentUserId: string = "system",
-    currentUserName: string = "Guru"
+    currentUserName: string = "Guru",
+    actorMeta?: { actorUid?: string; actorRole?: string }
   ): Promise<ERaporPondokScheme> {
     validatePondokScheme(schemeData);
 
@@ -1154,17 +1247,18 @@ export const eRaporService = {
           "Akses ditolak (Missing or insufficient permissions): Anda tidak memiliki izin untuk mengakses atau mengubah skema penilaian Pondok ini."
         );
       }
-      throw error instanceof Error
-        ? error
-        : new Error("Gagal memeriksa skema penilaian Pondok yang ada.");
+      throw new Error(
+        formatFirestoreErrorMessage(error, "memeriksa skema penilaian Pondok yang ada")
+      );
     }
 
     const nowStr = new Date().toISOString();
+    const actorUid = actorMeta?.actorUid || _currentUserId;
     const createdAt = existingData?.createdAt || nowStr;
     const createdBy = existingData?.createdBy || currentUserName;
-    const createdByUid = existingData?.createdByUid || _currentUserId;
+    const createdByUid = existingData?.createdByUid || actorUid;
 
-    const payload: ERaporPondokScheme = {
+    const payload: ERaporPondokScheme & { updatedByRole?: string } = {
       id: docId,
       academicYearId: schemeData.academicYearId,
       semesterId: schemeData.semesterId,
@@ -1186,7 +1280,8 @@ export const eRaporService = {
       createdBy,
       createdByUid,
       updatedBy: currentUserName,
-      updatedByUid: _currentUserId,
+      updatedByUid: actorUid,
+      ...(actorMeta?.actorRole ? { updatedByRole: actorMeta.actorRole } : {})
     };
 
     try {
@@ -1199,9 +1294,9 @@ export const eRaporService = {
           "Akses ditolak (Missing or insufficient permissions) saat menyimpan skema penilaian Pondok. Pastikan Anda ditugaskan sebagai guru pengampu aktif pada periode berjalan dan rapor kelas belum dikunci."
         );
       }
-      throw error instanceof Error
-        ? error
-        : new Error("Gagal menyimpan skema penilaian Pondok.");
+      throw new Error(
+        formatFirestoreErrorMessage(error, "menyimpan skema penilaian Pondok")
+      );
     }
   },
 
@@ -1221,7 +1316,12 @@ export const eRaporService = {
         new Set((studentIds || []).filter((id): id is string => Boolean(id && id.trim() !== "")))
       );
 
+      if (Array.isArray(studentIds) && uniqueStudentIds.length === 0) {
+        return [];
+      }
+
       if (uniqueStudentIds.length > 0) {
+        const failedDocs: { studentId: string; docId: string; kind: string; error: unknown }[] = [];
         const snaps = await Promise.all(
           uniqueStudentIds.map(async (studentId) => {
             const docId = buildPondokAssessmentDocId(
@@ -1232,19 +1332,52 @@ export const eRaporService = {
               studentId
             );
             const rawDocId = `${academicYearId}_${semesterId}_${classId}_${subjectId}_${studentId}`;
-            const primarySnap = await getDoc(doc(db, COLLECTION_PONDOK_ASSESSMENTS, docId));
-            if (primarySnap.exists()) {
-              return primarySnap;
-            }
-            if (rawDocId !== docId && !rawDocId.includes("/")) {
-              const rawSnap = await getDoc(doc(db, COLLECTION_PONDOK_ASSESSMENTS, rawDocId));
-              if (rawSnap.exists()) {
-                return rawSnap;
+            try {
+              const primarySnap = await getDoc(doc(db, COLLECTION_PONDOK_ASSESSMENTS, docId));
+              if (primarySnap.exists()) {
+                return primarySnap;
               }
+              if (rawDocId !== docId && !rawDocId.includes("/")) {
+                const rawSnap = await getDoc(doc(db, COLLECTION_PONDOK_ASSESSMENTS, rawDocId));
+                if (rawSnap.exists()) {
+                  return rawSnap;
+                }
+              }
+              return null;
+            } catch (docErr) {
+              const kind = classifyFirestoreError(docErr);
+              console.error("[eRaporService] Failed reading Pondok assessment doc:", {
+                collection: COLLECTION_PONDOK_ASSESSMENTS,
+                docId,
+                rawDocId,
+                studentId,
+                classId,
+                subjectId,
+                errorKind: kind
+              });
+              failedDocs.push({ studentId, docId, kind, error: docErr });
+              return null;
             }
-            return null;
           })
         );
+
+        if (failedDocs.length > 0) {
+          const priorityFail =
+            failedDocs.find((f) => f.kind === "permission-denied") ||
+            failedDocs.find((f) => f.kind === "failed-precondition") ||
+            failedDocs[0];
+          if (priorityFail.kind === "permission-denied") {
+            throw new Error(
+              `Akses ditolak (Missing or insufficient permissions) saat memuat ${failedDocs.length}/${uniqueStudentIds.length} dokumen nilai Pondok. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini.`
+            );
+          }
+          throw new Error(
+            formatFirestoreErrorMessage(
+              priorityFail.error,
+              `memuat daftar nilai Pondok (${failedDocs.length}/${uniqueStudentIds.length} santri gagal dibaca)`
+            )
+          );
+        }
 
         const results: ERaporPondokAssessment[] = [];
         snaps.forEach((snap) => {
@@ -1273,12 +1406,14 @@ export const eRaporService = {
       console.error("Error fetching Pondok assessments:", error);
       if (isPermissionDeniedError(error)) {
         throw new Error(
-          "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai Pondok. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini."
+          error instanceof Error && error.message.includes("Akses ditolak")
+            ? error.message
+            : "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai Pondok. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini."
         );
       }
-      throw error instanceof Error
-        ? error
-        : new Error("Gagal memuat daftar nilai Pondok dari database.");
+      throw new Error(
+        formatFirestoreErrorMessage(error, "memuat daftar nilai Pondok")
+      );
     }
   },
 
@@ -1302,6 +1437,7 @@ export const eRaporService = {
     const batch = writeBatch(db);
     const nowStr = new Date().toISOString();
     const actorUid = actorMeta?.actorUid || currentUserId;
+    const isPrivilegedActor = isPrivilegedRaporRoleName(actorMeta?.actorRole);
 
     for (const item of assessments) {
       if (!item.academicYearId || !item.semesterId || !item.classId || !item.subjectId || !item.studentId) {
@@ -1309,14 +1445,15 @@ export const eRaporService = {
       }
 
       const docId =
-        item.id ||
-        buildPondokAssessmentDocId(
-          item.academicYearId,
-          item.semesterId,
-          item.classId,
-          item.subjectId,
-          item.studentId
-        );
+        item.id && !item.id.includes("/")
+          ? item.id
+          : buildPondokAssessmentDocId(
+              item.academicYearId,
+              item.semesterId,
+              item.classId,
+              item.subjectId,
+              item.studentId
+            );
       const docRef = doc(db, COLLECTION_PONDOK_ASSESSMENTS, docId);
 
       const normalizedDailyScores = Array.isArray(item.dailyScores)
@@ -1365,6 +1502,19 @@ export const eRaporService = {
         resolvedStatus = scoreNum !== null && scoreNum > 0 && hasKetercapaian ? "LENGKAP" : "BELUM_LENGKAP";
       }
 
+      const rawItemTeacherId =
+        typeof item.teacherId === "string"
+          ? item.teacherId.trim() === "Belum Ditentukan"
+            ? ""
+            : item.teacherId.trim()
+          : undefined;
+      const resolvedTeacherId =
+        rawItemTeacherId !== undefined
+          ? rawItemTeacherId
+          : isPrivilegedActor
+          ? ""
+          : currentUserId;
+
       const payload: ERaporPondokAssessment = {
         academicYearId: item.academicYearId,
         semesterId: item.semesterId,
@@ -1374,7 +1524,7 @@ export const eRaporService = {
         studentId: item.studentId,
         studentName: item.studentName || "",
         studentNis: item.studentNis || "",
-        teacherId: item.teacherId || currentUserId,
+        teacherId: resolvedTeacherId,
         score: scoreNum,
         finalScore: scoreNum,
         ketercapaian: item.ketercapaian || "",
@@ -1544,7 +1694,9 @@ export const eRaporService = {
       return null;
     } catch (e) {
       console.error("Error fetching class verification:", e);
-      return null;
+      throw new Error(
+        formatFirestoreErrorMessage(e, "memeriksa status verifikasi/kunci rapor kelas")
+      );
     }
   },
 
@@ -1617,7 +1769,7 @@ export const eRaporService = {
       if (meta.type === "PONDOK") {
         const [pAss, activeScheme] = await Promise.all([
           this.getPondokAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds),
-          this.getPondokScheme(academicYearId, semesterId, classId, subjId).catch(() => null)
+          this.getPondokScheme(academicYearId, semesterId, classId, subjId)
         ]);
         const pMap = new Map<string, ERaporPondokAssessment>();
         pAss.forEach((a) => pMap.set(a.studentId, applyPondokSchemeToAssessment(a, activeScheme)));
@@ -1873,7 +2025,7 @@ export const eRaporService = {
       if (meta.type === "PONDOK") {
         const [pAss, activeScheme] = await Promise.all([
           this.getPondokAssessmentsForClassSubject(academicYearId, semesterId, classId, subjId, studentIds),
-          this.getPondokScheme(academicYearId, semesterId, classId, subjId).catch(() => null)
+          this.getPondokScheme(academicYearId, semesterId, classId, subjId)
         ]);
         const pMap = new Map<string, ERaporPondokAssessment>();
         pAss.forEach((a) => pMap.set(a.studentId, applyPondokSchemeToAssessment(a, activeScheme)));
@@ -2224,7 +2376,7 @@ export const eRaporService = {
       where("classId", "==", classId)
     );
     const schedSnap = await getDocs(schedQ);
-    const subjectsMap = new Map<string, { subjectName: string; group: string; type: "UMUM" | "PONDOK" }>();
+    const subjectsMap = new Map<string, { subjectName: string; group: string; type: "UMUM" | "PONDOK"; kkm?: number }>();
 
     schedSnap.forEach((d) => {
       const data = d.data();
@@ -2235,16 +2387,17 @@ export const eRaporService = {
           return;
         }
         subjectsMap.set(data.subjectId, {
-          subjectName: masterSubj?.name || data.subjectName || "Mata Pelajaran",
+          subjectName: sanitizeSubjectDisplayName(masterSubj?.name || data.subjectName, data.subjectId),
           group: masterSubj?.group || data.group || "A",
-          type: classifySubjectType(masterSubj)
+          type: classifySubjectType(masterSubj),
+          kkm: masterSubj?.kkm
         });
       }
     });
 
     const currentSettings = await this.getSettings();
-    const generalSubjects: any[] = [];
-    const pondokSubjects: any[] = [];
+    const generalSubjectsRaw: any[] = [];
+    const pondokSubjectsRaw: any[] = [];
 
     for (const [subjId, meta] of Array.from(subjectsMap.entries())) {
       const rawDocId = `${academicYearId}_${semesterId}_${classId}_${subjId}_${studentId}`;
@@ -2260,15 +2413,25 @@ export const eRaporService = {
           const activeScheme = await this.getPondokScheme(academicYearId, semesterId, classId, subjId).catch(() => null);
           const data = applyPondokSchemeToAssessment(rawData, activeScheme);
           const scoreVal = data.finalScore ?? data.score ?? null;
-          pondokSubjects.push({
+          pondokSubjectsRaw.push({
+            subjectId: subjId,
             subjectName: meta.subjectName,
+            kkm: meta.kkm,
             finalScore: scoreVal,
             score: scoreVal,
-            ketercapaian: data.ketercapaian || "Telah menyelesaikan modul pembelajaran pondok."
+            ketercapaian: resolveReportCompetencyDescription({
+              storedDescription: data.ketercapaian,
+              subjectName: meta.subjectName,
+              subjectId: subjId,
+              finalScore: scoreVal,
+              kkm: meta.kkm
+            })
           });
         } else {
-          pondokSubjects.push({
+          pondokSubjectsRaw.push({
+            subjectId: subjId,
             subjectName: meta.subjectName,
+            kkm: meta.kkm,
             finalScore: null,
             score: null,
             ketercapaian: "Belum ada penilaian."
@@ -2276,26 +2439,37 @@ export const eRaporService = {
         }
       } else {
         const safeDocId = buildAssessmentDocId(academicYearId, semesterId, classId, subjId, studentId);
-        let assSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, rawDocId));
-        if (!assSnap.exists() && safeDocId !== rawDocId) {
-          assSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, safeDocId));
+        let assSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, safeDocId));
+        if (!assSnap.exists() && rawDocId !== safeDocId && !rawDocId.includes("/")) {
+          assSnap = await getDoc(doc(db, COLLECTION_ASSESSMENTS, rawDocId));
         }
         if (assSnap.exists()) {
           const rawAss = { id: assSnap.id, ...assSnap.data() } as ERaporAssessment;
           const ass = applyUmumSettingsToAssessment(rawAss, currentSettings);
-          generalSubjects.push({
+          generalSubjectsRaw.push({
+            subjectId: subjId,
             subjectName: meta.subjectName,
             group: meta.group,
+            kkm: meta.kkm,
             finalScore: ass.finalScore,
             tpAverage: ass.tpAverage,
             utsScore: ass.utsScore,
             sasScore: ass.sasScore,
-            description: ass.description || this.autoGenerateDescription(ass.tpScores || [], meta.subjectName, ass.finalScore)
+            description: resolveReportCompetencyDescription({
+              storedDescription: ass.description,
+              tpScores: ass.tpScores || [],
+              subjectName: meta.subjectName,
+              subjectId: subjId,
+              finalScore: ass.finalScore,
+              kkm: meta.kkm
+            })
           });
         } else {
-          generalSubjects.push({
+          generalSubjectsRaw.push({
+            subjectId: subjId,
             subjectName: meta.subjectName,
             group: meta.group,
+            kkm: meta.kkm,
             finalScore: null,
             tpAverage: null,
             utsScore: null,
@@ -2305,6 +2479,9 @@ export const eRaporService = {
         }
       }
     }
+
+    const generalSubjects = applySubjectOrder(generalSubjectsRaw, currentSettings.subjectOrderUmum);
+    const pondokSubjects = applySubjectOrder(pondokSubjectsRaw, currentSettings.subjectOrderPondok);
 
     // Load Extracurriculars for student (STRICTLY validated-only for official Rapor Sekolah output, NO fake Pramuka fallback)
     const ekskulCol = collection(db, COLLECTION_EXTRACURRICULAR_ASSESSMENTS);
@@ -2615,14 +2792,20 @@ export const eRaporService = {
           const subjType = classifySubjectType(subjObj);
           if (subjType === "PONDOK") {
             pQueries.push(
-              this.getPondokAssessmentsForClassSubject(pair.ay, pair.sem, classId, subjId, studentIds)
+              this.getPondokAssessmentsForClassSubject(pair.ay, pair.sem, classId, subjId, studentIds).catch((err) => {
+                if (isPermissionDeniedError(err)) return [];
+                throw err;
+              })
             );
             psQueries.push(
               this.getPondokScheme(pair.ay, pair.sem, classId, subjId).catch(() => null)
             );
           } else {
             eQueries.push(
-              this.getAssessmentsForClassSubject(pair.ay, pair.sem, classId, subjId, studentIds)
+              this.getAssessmentsForClassSubject(pair.ay, pair.sem, classId, subjId, studentIds).catch((err) => {
+                if (isPermissionDeniedError(err)) return [];
+                throw err;
+              })
             );
           }
         }

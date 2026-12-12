@@ -4,16 +4,18 @@ import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { eRaporService, DEFAULT_RAPOR_SETTINGS } from "../services/eRapor.service";
 import { ERaporSettingsConfig } from "../types/eRapor.types";
-import { isPrivilegedRaporRole } from "../utils/raporAccess";
-import { Settings, Save, AlertCircle, CheckCircle2, Lock, Unlock, Printer, Sliders, ShieldAlert, LayoutDashboard } from "lucide-react";
+import { isPrivilegedRaporRole, isStrictRaporAdminRole } from "../utils/raporAccess";
+import { Settings, Save, AlertCircle, CheckCircle2, Lock, Unlock, Printer, Sliders, ShieldAlert, LayoutDashboard, ListOrdered } from "lucide-react";
 import { ERaporPrintSettingsPanel } from "../components/ERaporPrintSettingsPanel";
+import { ERaporSubjectOrderPanel } from "../components/ERaporSubjectOrderPanel";
 
 export default function ERaporSettingsPage() {
   const { user, activeRole } = useAuth();
   const { toast } = useToast();
   const isPrivileged = useMemo(() => isPrivilegedRaporRole(user, activeRole), [user, activeRole]);
+  const isAdminUser = useMemo(() => isStrictRaporAdminRole(user, activeRole), [user, activeRole]);
 
-  const [activeTab, setActiveTab] = useState<"BOBOT" | "CETAK">("BOBOT");
+  const [activeTab, setActiveTab] = useState<"BOBOT" | "CETAK" | "URUTAN">("BOBOT");
   const [config, setConfig] = useState<ERaporSettingsConfig>(DEFAULT_RAPOR_SETTINGS);
   const [savedWeights, setSavedWeights] = useState<{ tpWeight: number; utsWeight: number; sasWeight: number }>({
     tpWeight: DEFAULT_RAPOR_SETTINGS.tpWeight,
@@ -205,7 +207,7 @@ export default function ERaporSettingsPage() {
         </div>
 
         {/* Tab Switcher */}
-        <div className="flex bg-slate-100 dark:bg-zinc-800 p-1 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-bold">
+        <div className="flex flex-wrap bg-slate-100 dark:bg-zinc-800 p-1 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-bold">
           <button
             onClick={() => setActiveTab("BOBOT")}
             className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-2 ${
@@ -228,11 +230,26 @@ export default function ERaporSettingsPage() {
             <Printer className="w-4 h-4" />
             Pengaturan Cetak
           </button>
+          {isAdminUser && (
+            <button
+              onClick={() => setActiveTab("URUTAN")}
+              className={`px-3.5 py-2 rounded-lg transition-all flex items-center gap-2 ${
+                activeTab === "URUTAN"
+                  ? "bg-white dark:bg-zinc-900 text-blue-600 shadow-sm"
+                  : "text-slate-600 dark:text-zinc-400 hover:text-slate-800"
+              }`}
+            >
+              <ListOrdered className="w-4 h-4" />
+              Urutan Mapel
+            </button>
+          )}
         </div>
       </div>
 
       {activeTab === "CETAK" ? (
         <ERaporPrintSettingsPanel />
+      ) : activeTab === "URUTAN" && isAdminUser ? (
+        <ERaporSubjectOrderPanel />
       ) : isLoading ? (
         <div className="p-12 text-center text-slate-500">Memuat pengaturan...</div>
       ) : (

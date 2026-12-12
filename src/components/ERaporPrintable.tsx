@@ -10,10 +10,13 @@ import {
 } from "../types/eRapor.types";
 import { normalizeSemesterLabel } from "../utils/gradeLevelHelper";
 import { safeBiodataString } from "../utils/studentBiodata.utils";
+import { applySubjectOrder } from "../utils/subjectOrderHelper";
 
 export interface SubjectWithScore {
+  subjectId?: string;
   subjectName: string;
   group?: string;
+  kkm?: number;
   finalScore: number | null;
   score?: number | null;
   tpAverage?: number | null;
@@ -127,7 +130,7 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
     ? (printConfig?.pesantrenReport || { paperSize: "F4", orientation: "portrait" })
     : (printConfig?.generalReport || { paperSize: "A4", orientation: "portrait" });
 
-  const paperSizeStyle = activePaper.paperSize === "F4" ? "215mm 330mm" : "A4";
+  const paperSizeStyle = activePaper.paperSize === "F4" ? "215mm 330mm" : "210mm 297mm";
 
   // Signatory resolution (Kepala Sekolah preserved, Pimpinan Pondok added for Rapor Pondok)
   const headmasterName =
@@ -159,11 +162,25 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
     identity?.pimpinanPondokSignatureUrl ||
     "";
 
-  const effectiveUmum = generalSubjects || umumSubjects || subjectsWithScores || [];
-  const effectivePondok = pondokSubjects || [];
+  const rawUmum = generalSubjects || umumSubjects || subjectsWithScores || [];
+  const rawPondok = pondokSubjects || [];
+  const hasCustomUmumOrder = Boolean(
+    printConfig?.subjectOrderUmum && printConfig.subjectOrderUmum.length > 0
+  );
+  const effectiveUmum = hasCustomUmumOrder
+    ? applySubjectOrder(rawUmum, printConfig?.subjectOrderUmum)
+    : rawUmum;
+  const effectivePondok =
+    printConfig?.subjectOrderPondok && printConfig.subjectOrderPondok.length > 0
+      ? applySubjectOrder(rawPondok, printConfig.subjectOrderPondok)
+      : rawPondok;
 
-  const groupA = effectiveUmum.filter((s) => s.group === "A" || !s.group);
-  const groupB = effectiveUmum.filter((s) => s.group === "B");
+  const groupA = hasCustomUmumOrder
+    ? effectiveUmum
+    : effectiveUmum.filter((s) => s.group === "A" || !s.group);
+  const groupB = hasCustomUmumOrder
+    ? []
+    : effectiveUmum.filter((s) => s.group === "B" || s.group === "C");
 
   // Defensive filter: only validated extracurricular records if validationStatus is supplied
   const validatedExtracurriculars = (extracurriculars || []).filter((ek) => {
@@ -192,7 +209,7 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
   const attitudeText = musrifDevelopment?.characterAndAttitude?.description?.trim() || "";
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 print:space-y-0">
       {/* Dynamic Print Page CSS Rule Injection */}
       <style>{`
         @media print {
@@ -200,9 +217,42 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
             size: ${paperSizeStyle} ${activePaper.orientation};
             margin: 12mm 14mm;
           }
+          html,
           body {
-            background: white !important;
-            color: black !important;
+            background: #ffffff !important;
+            color: #000000 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            height: auto !important;
+            overflow: visible !important;
+          }
+          .printable-rapor {
+            width: 100% !important;
+            max-width: 100% !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            border: none !important;
+            box-shadow: none !important;
+            box-sizing: border-box !important;
+            transform: none !important;
+            zoom: 1 !important;
+          }
+          .printable-rapor table {
+            width: 100% !important;
+            table-layout: auto !important;
+          }
+          .printable-rapor thead {
+            display: table-header-group;
+          }
+          .printable-rapor tr,
+          .printable-rapor .rapor-keep-together {
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+          }
+          .printable-rapor h3,
+          .printable-rapor h4 {
+            break-after: avoid !important;
+            page-break-after: avoid !important;
           }
         }
       `}</style>
@@ -245,9 +295,9 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
       </div>
 
       {/* PRINTABLE SHEET */}
-      <div className="printable-rapor text-black font-sans p-8 bg-white max-w-4xl mx-auto border border-slate-300 print:border-none print:p-0">
+      <div className="printable-rapor text-black font-sans p-6 sm:p-8 bg-white max-w-4xl mx-auto border border-slate-300 print:border-none print:p-0 print:m-0 print:max-w-full print:w-full print:shadow-none">
         {/* IDENTITAS PESERTA DIDIK (FORMAT RINGKAS TANPA KOP) */}
-        <div className="mb-5 print:break-inside-avoid">
+        <div className="mb-4 rapor-keep-together print:break-inside-avoid">
           <table className="w-full text-xs border-collapse font-sans">
             <tbody>
               <tr>
@@ -298,9 +348,9 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
               <table className="w-full text-xs border-collapse border border-black font-sans">
                 <thead>
                   <tr className="bg-slate-100 border-b border-black text-center font-bold">
-                    <th className="p-2 border-r border-black w-8">No</th>
-                    <th className="p-2 border-r border-black w-48 text-left">Mata Pelajaran</th>
-                    <th className="p-2 border-r border-black w-16">Nilai Akhir</th>
+                    <th className="p-2 border-r border-black w-9">No</th>
+                    <th className="p-2 border-r border-black w-[26%] text-left">Mata Pelajaran</th>
+                    <th className="p-2 border-r border-black w-14">Nilai Akhir</th>
                     <th className="p-2 text-left">Capaian Kompetensi / Deskripsi Tujuan Pembelajaran</th>
                   </tr>
                 </thead>
@@ -314,13 +364,13 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
                   ) : (
                     <>
                       {groupA.map((item, idx) => (
-                        <tr key={`a-${idx}`} className="border-b border-black print:break-inside-avoid">
-                          <td className="p-2 border-r border-black text-center">{idx + 1}</td>
-                          <td className="p-2 border-r border-black font-semibold">{item.subjectName}</td>
-                          <td className="p-2 border-r border-black text-center font-bold text-sm">
+                        <tr key={`a-${item.subjectId || idx}`} className="border-b border-black print:break-inside-avoid">
+                          <td className="p-2 border-r border-black text-center align-top">{idx + 1}</td>
+                          <td className="p-2 border-r border-black font-semibold align-top break-words">{item.subjectName}</td>
+                          <td className="p-2 border-r border-black text-center font-bold text-sm align-top">
                             {item.finalScore !== null && item.finalScore !== undefined ? item.finalScore : "-"}
                           </td>
-                          <td className="p-2 text-[11px] leading-relaxed">{item.description || "-"}</td>
+                          <td className="p-2 text-[11px] leading-relaxed align-top break-words">{item.description || "-"}</td>
                         </tr>
                       ))}
 
@@ -330,13 +380,13 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
                             <td colSpan={4} className="p-1.5 pl-3 text-slate-700">Muatan Lokal & Pilihan</td>
                           </tr>
                           {groupB.map((item, idx) => (
-                            <tr key={`b-${idx}`} className="border-b border-black print:break-inside-avoid">
-                              <td className="p-2 border-r border-black text-center">{groupA.length + idx + 1}</td>
-                              <td className="p-2 border-r border-black font-semibold">{item.subjectName}</td>
-                              <td className="p-2 border-r border-black text-center font-bold text-sm">
+                            <tr key={`b-${item.subjectId || idx}`} className="border-b border-black print:break-inside-avoid">
+                              <td className="p-2 border-r border-black text-center align-top">{groupA.length + idx + 1}</td>
+                              <td className="p-2 border-r border-black font-semibold align-top break-words">{item.subjectName}</td>
+                              <td className="p-2 border-r border-black text-center font-bold text-sm align-top">
                                 {item.finalScore !== null && item.finalScore !== undefined ? item.finalScore : "-"}
                               </td>
-                              <td className="p-2 text-[11px] leading-relaxed">{item.description || "-"}</td>
+                              <td className="p-2 text-[11px] leading-relaxed align-top break-words">{item.description || "-"}</td>
                             </tr>
                           ))}
                         </>
@@ -348,7 +398,7 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
             </div>
 
             {/* B. TABEL EKSTRAKURIKULER (NO FABRICATED DEFAULTS, VALIDATED ONLY) */}
-            <div className="mb-5 print:break-inside-avoid">
+            <div className="mb-4 rapor-keep-together print:break-inside-avoid">
               <h3 className="text-xs font-bold font-sans uppercase mb-2 border-b border-black pb-1">
                 B. Kegiatan Ekstrakurikuler
               </h3>
@@ -357,7 +407,7 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
                 <thead>
                   <tr className="bg-slate-100 border-b border-black text-center font-bold">
                     <th className="p-2 border-r border-black w-10">No.</th>
-                    <th className="p-2 border-r border-black w-56 text-left">Kegiatan Ekstrakurikuler</th>
+                    <th className="p-2 border-r border-black w-[30%] text-left">Kegiatan Ekstrakurikuler</th>
                     <th className="p-2 text-left">Keterangan</th>
                   </tr>
                 </thead>
@@ -376,9 +426,9 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
                       const extraNotes = ek.notes && ek.notes.trim() !== "" && ek.notes.trim() !== "-" ? ` (Catatan: ${ek.notes.trim()})` : "";
                       return (
                         <tr key={ek.id || `ek-${idx}`} className="border-b border-black print:break-inside-avoid">
-                          <td className="p-2 border-r border-black text-center">{idx + 1}</td>
-                          <td className="p-2 border-r border-black font-semibold">{title}</td>
-                          <td className="p-2 text-[11px] leading-relaxed">
+                          <td className="p-2 border-r border-black text-center align-top">{idx + 1}</td>
+                          <td className="p-2 border-r border-black font-semibold align-top break-words">{title}</td>
+                          <td className="p-2 text-[11px] leading-relaxed align-top break-words">
                             {statusLabel && <span className="font-semibold">{statusLabel}</span>}
                             {desc}
                             {extraNotes}
@@ -392,7 +442,7 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
             </div>
 
             {/* C & D. KETIDAKHADIRAN & CATATAN WALI KELAS */}
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 text-xs font-sans mb-4 print:grid-cols-12 print:break-inside-avoid">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 text-xs font-sans mb-4 rapor-keep-together print:grid-cols-12 print:break-inside-avoid">
               <div className="sm:col-span-4 print:col-span-4 border border-black p-3">
                 <h4 className="font-bold border-b border-black pb-1 mb-2 uppercase text-[11px]">
                   C. Ketidakhadiran
@@ -416,7 +466,7 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
                     D. Catatan Wali Kelas
                   </h4>
                   {resolvedHomeroomNote ? (
-                    <p className="text-[11px] leading-relaxed text-slate-900 whitespace-pre-line">
+                    <p className="text-[11px] leading-relaxed text-slate-900 whitespace-pre-line break-words">
                       {resolvedHomeroomNote}
                     </p>
                   ) : (
@@ -429,11 +479,11 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
             </div>
 
             {/* E. CATATAN ORANG TUA / WALI SANTRI (KOLOM KOSONG UNTUK TULISAN TANGAN) */}
-            <div className="border border-black p-3 text-xs font-sans mb-6 print:break-inside-avoid">
+            <div className="border border-black p-3 text-xs font-sans mb-5 rapor-keep-together print:break-inside-avoid">
               <h4 className="font-bold border-b border-black pb-1 mb-2 uppercase text-[11px]">
                 E. Catatan Orang Tua / Wali Santri
               </h4>
-              <div className="min-h-[84px] w-full flex flex-col justify-between">
+              <div className="min-h-[76px] w-full flex flex-col justify-between">
                 <div className="border-b border-dotted border-slate-300 h-6" />
                 <div className="border-b border-dotted border-slate-300 h-6" />
                 <div className="border-b border-dotted border-slate-300 h-6" />
@@ -441,7 +491,7 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
             </div>
 
             {/* F. TANDA TANGAN RAPOR SEKOLAH */}
-            <div className="grid grid-cols-3 gap-4 text-center text-xs font-sans pt-4 border-t border-slate-300 print:break-inside-avoid">
+            <div className="grid grid-cols-3 gap-4 text-center text-xs font-sans pt-3 border-t border-slate-300 rapor-keep-together print:break-inside-avoid">
               <div>
                 <p>Mengetahui,</p>
                 <p className="font-semibold mb-14">Orang Tua / Wali Santri</p>
@@ -491,9 +541,9 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
               <table className="w-full text-xs border-collapse border border-black font-sans">
                 <thead>
                   <tr className="bg-slate-100 border-b border-black text-center font-bold">
-                    <th className="p-2 border-r border-black w-8">No</th>
-                    <th className="p-2 border-r border-black w-48 text-left">Mata Pelajaran Kepesantrenan</th>
-                    <th className="p-2 border-r border-black w-16">Nilai Akhir</th>
+                    <th className="p-2 border-r border-black w-9">No</th>
+                    <th className="p-2 border-r border-black w-[26%] text-left">Mata Pelajaran Kepesantrenan</th>
+                    <th className="p-2 border-r border-black w-14">Nilai Akhir</th>
                     <th className="p-2 text-left">Ketercapaian Kompetensi Santri</th>
                   </tr>
                 </thead>
@@ -506,17 +556,17 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
                     </tr>
                   ) : (
                     effectivePondok.map((item, idx) => (
-                      <tr key={`p-${idx}`} className="border-b border-black print:break-inside-avoid">
-                        <td className="p-2 border-r border-black text-center">{idx + 1}</td>
-                        <td className="p-2 border-r border-black font-semibold">{item.subjectName}</td>
-                        <td className="p-2 border-r border-black text-center font-bold text-sm">
+                      <tr key={`p-${item.subjectId || idx}`} className="border-b border-black print:break-inside-avoid">
+                        <td className="p-2 border-r border-black text-center align-top">{idx + 1}</td>
+                        <td className="p-2 border-r border-black font-semibold align-top break-words">{item.subjectName}</td>
+                        <td className="p-2 border-r border-black text-center font-bold text-sm align-top">
                           {item.finalScore !== null && item.finalScore !== undefined
                             ? item.finalScore
                             : item.score !== null && item.score !== undefined
                             ? item.score
                             : "-"}
                         </td>
-                        <td className="p-2 text-[11px] leading-relaxed">
+                        <td className="p-2 text-[11px] leading-relaxed align-top break-words">
                           {item.ketercapaian || item.description || "-"}
                         </td>
                       </tr>
@@ -527,7 +577,7 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
             </div>
 
             {/* B. PERKEMBANGAN SANTRI SELAMA DI PESANTREN (3 BARIS TETAP) */}
-            <div className="mb-6 print:break-inside-avoid">
+            <div className="mb-5 rapor-keep-together print:break-inside-avoid">
               <h3 className="text-xs font-bold font-sans uppercase mb-2 border-b border-black pb-1">
                 B. PERKEMBANGAN SANTRI SELAMA DI PESANTREN
               </h3>
@@ -610,7 +660,7 @@ export const ERaporPrintable: React.FC<ERaporPrintableProps> = ({
             </div>
 
             {/* C. TANDA TANGAN RAPOR PONDOK (3 KOLOM SEJAJAR: ORANG TUA, KEPALA MADRASAH, PIMPINAN PONDOK) */}
-            <div className="grid grid-cols-3 gap-4 text-center text-xs font-sans pt-4 border-t border-slate-300 print:break-inside-avoid">
+            <div className="grid grid-cols-3 gap-4 text-center text-xs font-sans pt-4 border-t border-slate-300 rapor-keep-together print:break-inside-avoid">
               <div>
                 <p>Mengetahui,</p>
                 <p className="font-semibold mb-2">Orang Tua</p>

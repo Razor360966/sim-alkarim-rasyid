@@ -31,6 +31,7 @@ export interface ERaporAssessment {
   semesterId: string;
   classId: string;
   subjectId: string;
+  subjectName?: string;
   studentId: string;
   studentName: string;
   studentNis?: string;
@@ -344,6 +345,10 @@ export interface ERaporSettingsConfig {
   pimpinanPondokSignatureUrl?: string;
   generalReportHeader?: ERaporReportHeaderConfig;
   pesantrenReportHeader?: ERaporReportHeaderConfig;
+
+  // Subject Ordering on Rapor Print (Admin-configured)
+  subjectOrderUmum?: string[];
+  subjectOrderPondok?: string[];
 
   updatedAt?: string;
   updatedBy?: string;

@@ -7,7 +7,7 @@ import { useSchoolIdentity } from "../contexts/SchoolIdentityContext";
 import { academicYearService } from "../services/academicYearService";
 import { AcademicYear } from "../types";
 import { doc, getDoc } from "firebase/firestore";
-import { db } from "../firebase/config";
+import { db, auth } from "../firebase/config";
 import { APP_CONFIG } from "../config/appVersion";
 import OfflineBanner from "../components/OfflineBanner";
 import PwaUpdateBanner from "../components/PwaUpdateBanner";
@@ -84,8 +84,8 @@ export const MainLayout: React.FC = () => {
   };
 
   const getRoleCardInfo = (roleName: string) => {
-    const name = roleName.toLowerCase();
-    if (name === "guru halaqoh" || name === "guru_halaqoh") {
+    const name = roleName.replace(/_/g, " ").toLowerCase().trim();
+    if (name === "guru halaqoh") {
       return {
         icon: BookOpen,
         desc: "Kelola bimbingan Al-Qur'an (Tahsin/Tahfidz) dan bimbingan halaqah santri."
@@ -97,10 +97,18 @@ export const MainLayout: React.FC = () => {
         desc: "Fokus pada kepengasuhan asrama, kedisiplinan, adab, akhlak, dan kehidupan asrama santri."
       };
     }
-    if (name === "guru") {
+    if (
+      name === "guru" ||
+      name === "guru mapel" ||
+      name === "guru pondok" ||
+      name === "guru kepesantrenan" ||
+      name === "guru tahfidz" ||
+      name === "wali kelas" ||
+      name === "walikelas"
+    ) {
       return {
         icon: GraduationCap,
-        desc: "Fokus pada proses belajar mengajar akademik, perangkat ajar, dan jurnal kelas."
+        desc: "Fokus pada proses belajar mengajar, input nilai e-Rapor, perangkat ajar, dan pembinaan kelas."
       };
     }
     if (name === "admin" || name === "operator") {
@@ -126,7 +134,7 @@ export const MainLayout: React.FC = () => {
 
   // Guard routing & Force password change & Force profile completion
   useEffect(() => {
-    if (!user) {
+    if (!user || !auth?.currentUser) {
       navigate("/login", { replace: true });
     } else if (user.requirePasswordChange && location.pathname !== "/change-password") {
       navigate("/change-password", { replace: true });
@@ -138,15 +146,20 @@ export const MainLayout: React.FC = () => {
 
   // Load active academic year
   useEffect(() => {
-    if (user && !user.requirePasswordChange) {
-      academicYearService.getActiveAcademicYear().then(setActiveYear);
+    if (user && auth?.currentUser && !user.requirePasswordChange) {
+      academicYearService
+        .getActiveAcademicYear()
+        .then(setActiveYear)
+        .catch((err) => {
+          console.warn("Could not load active academic year:", err);
+        });
     }
   }, [user]);
 
   const [isAssignedPetugas, setIsAssignedPetugas] = useState(false);
 
   useEffect(() => {
-    if (user?.uid) {
+    if (user?.uid && auth?.currentUser) {
       const docRef = doc(db, "inventaris_examiners", user.uid);
       getDoc(docRef).then((snap) => {
         setIsAssignedPetugas(snap.exists());
@@ -156,7 +169,7 @@ export const MainLayout: React.FC = () => {
     }
   }, [user]);
 
-  if (!user) return null;
+  if (!user || !auth?.currentUser) return null;
 
   const menuItems = [
     { name: "Dashboard", path: "/", icon: LayoutDashboard, roles: ["admin", "guru", "pimpinan", "kepala sekolah", "wakil kepala sekolah", "musrif", "tata usaha", "operator", "ketua yayasan"] },
@@ -301,19 +314,20 @@ export const MainLayout: React.FC = () => {
 
   const capitalizeRole = (role: string | undefined | null) => {
     if (!role) return "";
-    if (role.toLowerCase() === "musrif") return "Musrif";
-    if (role.toLowerCase() === "guru halaqoh" || role.toLowerCase() === "guru_halaqoh") return "Guru Halaqoh";
-    return role.split(" ").map(word => word ? word.charAt(0).toUpperCase() + word.slice(1) : "").join(" ");
+    const normalized = role.replace(/_/g, " ").trim().toLowerCase();
+    if (normalized === "musrif") return "Musrif";
+    if (normalized === "guru halaqoh") return "Guru Halaqoh";
+    return normalized.split(/\s+/).map(word => word ? word.charAt(0).toUpperCase() + word.slice(1) : "").join(" ");
   };
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-zinc-950 dark:text-zinc-50 font-sans transition-colors duration-200 font-sans">
+    <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-zinc-950 dark:text-zinc-50 font-sans transition-colors duration-200 print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
       
       {/* Sidebar for Desktop */}
       <motion.aside
         animate={{ width: isSidebarCollapsed ? "80px" : "260px" }}
         transition={{ duration: 0.2, ease: "easeInOut" }}
-        className="hidden md:flex flex-col h-full bg-slate-900 border-r border-slate-800 z-20 flex-shrink-0"
+        className="hidden md:flex flex-col h-full bg-slate-900 border-r border-slate-800 z-20 flex-shrink-0 print:hidden"
       >
         {/* Brand / Logo */}
         <div className="flex items-center h-16 px-5 border-b border-slate-800 justify-between">
@@ -434,7 +448,7 @@ export const MainLayout: React.FC = () => {
       {/* Mobile Drawer Navigation */}
       <AnimatePresence>
         {isMobileSidebarOpen && (
-          <div className="fixed inset-0 z-40 md:hidden flex">
+          <div className="fixed inset-0 z-40 md:hidden flex print:hidden">
             {/* Overlay */}
             <motion.div
               initial={{ opacity: 0 }}
@@ -529,12 +543,14 @@ export const MainLayout: React.FC = () => {
       </AnimatePresence>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col h-full overflow-hidden">
-        <PwaUpdateBanner />
-        <OfflineBanner />
+      <div className="flex-1 flex flex-col h-full overflow-hidden print:block print:h-auto print:overflow-visible">
+        <div className="print:hidden">
+          <PwaUpdateBanner />
+          <OfflineBanner />
+        </div>
         
         {/* Topbar */}
-        <header className="h-16 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 backdrop-blur-md flex items-center justify-between px-4 sm:px-6 z-10 shadow-xs shrink-0">
+        <header className="h-16 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 backdrop-blur-md flex items-center justify-between px-4 sm:px-6 z-10 shadow-xs shrink-0 print:hidden">
           
           {/* Mobile Menu Button */}
           <div className="flex items-center gap-3 md:gap-0">
@@ -624,14 +640,14 @@ export const MainLayout: React.FC = () => {
         </header>
 
         {/* Scrollable Page Outlet with smooth page transitions */}
-        <main className="flex-1 overflow-y-auto px-4 py-6 sm:p-6 md:p-8 bg-slate-50/50 dark:bg-zinc-950">
-          <div className="max-w-7xl mx-auto w-full">
+        <main className="flex-1 overflow-y-auto px-4 py-6 sm:p-6 md:p-8 bg-slate-50/50 dark:bg-zinc-950 print:p-0 print:overflow-visible print:bg-white">
+          <div className="max-w-7xl mx-auto w-full print:max-w-full">
             <Outlet />
           </div>
         </main>
 
         {/* Status Bar Footer */}
-        <footer className="h-8 bg-white dark:bg-zinc-900 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-between px-6 shrink-0 z-10 shadow-sm text-[10px]">
+        <footer className="h-8 bg-white dark:bg-zinc-900 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-between px-6 shrink-0 z-10 shadow-sm text-[10px] print:hidden">
           <div className="flex items-center gap-4">
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span>

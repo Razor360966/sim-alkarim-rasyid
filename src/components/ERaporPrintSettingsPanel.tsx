@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useSchoolIdentity } from "../contexts/SchoolIdentityContext";
@@ -37,6 +38,18 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [showPreviewModal, setShowPreviewModal] = useState<boolean>(false);
   const [previewTab, setPreviewTab] = useState<"UMUM" | "PONDOK">("UMUM");
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (showPreviewModal) {
+      document.body.classList.add("erapor-print-portal-open");
+    } else {
+      document.body.classList.remove("erapor-print-portal-open");
+    }
+    return () => {
+      document.body.classList.remove("erapor-print-portal-open");
+    };
+  }, [showPreviewModal]);
 
   useEffect(() => {
     async function loadData() {
@@ -951,125 +964,131 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* PREVIEW CETAK MODAL */}
-      {showPreviewModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-zinc-900 rounded-2xl max-w-4xl w-full p-6 border border-slate-200 dark:border-zinc-800 shadow-2xl my-8 max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-zinc-800 mb-4">
-              <div>
-                <h3 className="text-base font-bold text-slate-800 dark:text-zinc-100 flex items-center gap-2">
-                  <Printer className="w-5 h-5 text-indigo-600" />
-                  Preview Konfigurasi Cetak e-Rapor
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Uji coba tampilan Kop, Kertas ({previewTab === "UMUM" ? genPaper.paperSize : pesPaper.paperSize}), dan Tanda Tangan.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <div className="flex bg-slate-100 dark:bg-zinc-800 p-1 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewTab("UMUM")}
-                    className={`px-3 py-1.5 font-bold rounded-lg transition-all ${
-                      previewTab === "UMUM"
-                        ? "bg-emerald-600 text-white shadow"
-                        : "text-slate-600 dark:text-zinc-400"
-                    }`}
-                  >
-                    Rapor Umum ({genPaper.paperSize})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewTab("PONDOK")}
-                    className={`px-3 py-1.5 font-bold rounded-lg transition-all ${
-                      previewTab === "PONDOK"
-                        ? "bg-amber-600 text-white shadow"
-                        : "text-slate-600 dark:text-zinc-400"
-                    }`}
-                  >
-                    Rapor Kepesantrenan ({pesPaper.paperSize})
-                  </button>
+      {/* PREVIEW CETAK MODAL rendered in isolated print portal */}
+      {showPreviewModal &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            id="erapor-print-portal-root"
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          >
+            <div className="bg-white dark:bg-zinc-900 rounded-2xl max-w-4xl w-full p-6 border border-slate-200 dark:border-zinc-800 shadow-2xl my-8 max-h-[90vh] flex flex-col">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-zinc-800 mb-4 print:hidden">
+                <div>
+                  <h3 className="text-base font-bold text-slate-800 dark:text-zinc-100 flex items-center gap-2">
+                    <Printer className="w-5 h-5 text-indigo-600" />
+                    Preview Konfigurasi Cetak e-Rapor
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Uji coba tampilan Kop, Kertas ({previewTab === "UMUM" ? genPaper.paperSize : pesPaper.paperSize}), dan Tanda Tangan.
+                  </p>
                 </div>
 
+                <div className="flex items-center gap-2">
+                  <div className="flex bg-slate-100 dark:bg-zinc-800 p-1 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTab("UMUM")}
+                      className={`px-3 py-1.5 font-bold rounded-lg transition-all ${
+                        previewTab === "UMUM"
+                          ? "bg-emerald-600 text-white shadow"
+                          : "text-slate-600 dark:text-zinc-400"
+                      }`}
+                    >
+                      Rapor Umum ({genPaper.paperSize})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewTab("PONDOK")}
+                      className={`px-3 py-1.5 font-bold rounded-lg transition-all ${
+                        previewTab === "PONDOK"
+                          ? "bg-amber-600 text-white shadow"
+                          : "text-slate-600 dark:text-zinc-400"
+                      }`}
+                    >
+                      Rapor Kepesantrenan ({pesPaper.paperSize})
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowPreviewModal(false)}
+                    className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-xl"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="erapor-print-scroll-body flex-1 overflow-y-auto p-4 bg-slate-100 dark:bg-zinc-950 rounded-xl border border-slate-200 dark:border-zinc-800 print:border-0 print:p-0 print:bg-white">
+                <ERaporPrintable
+                  student={mockStudent}
+                  className="VII-A"
+                  homeroomTeacherName="Ustadz Ahmad Rasyid, S.Pd."
+                  identity={identity}
+                  academicYear="2026/2027"
+                  semester={activeSemesterObj?.name || "Semester Ganjil"}
+                  umumSubjects={mockUmumSubjects}
+                  pondokSubjects={mockPondokSubjects}
+                  extracurriculars={mockExtracurriculars as any}
+                  homeroomNote={{
+                    academicYearId: "ay-1",
+                    semesterId: "sem-1",
+                    classId: "VII-A",
+                    studentId: "sample-student-1",
+                    studentName: mockStudent.name,
+                    note: "Contoh tampilan catatan wali kelas yang diisi per santri."
+                  }}
+                  musrifDevelopment={{
+                    academicYearId: "ay-1",
+                    semesterId: "sem-1",
+                    classId: "VII-A",
+                    studentId: "sample-student-1",
+                    studentName: mockStudent.name,
+                    quranProgress: {
+                      tahfidzAchievement: "Juz 30 (An-Naba - An-Nas)",
+                      tilawahLevel: "Tartil & Tajwid Dasar",
+                      description: "Contoh deskripsi kemajuan Al-Qur'an yang diisi oleh Musrif."
+                    },
+                    dailyWorship: {
+                      description: "Contoh deskripsi ibadah harian santri selama di asrama."
+                    },
+                    characterAndAttitude: {
+                      description: "Contoh deskripsi adab, kemandirian, dan sikap santri."
+                    },
+                    completenessStatus: "LENGKAP",
+                    filledAspectCount: 3
+                  }}
+                  verification={{
+                    academicYearId: "ay-1",
+                    semesterId: "sem-1",
+                    classId: "VII-A",
+                    className: "VII-A",
+                    homeroomTeacherId: "hr-1",
+                    homeroomTeacherName: "Ustadz Ahmad Rasyid, S.Pd.",
+                    status: "TERVERIFIKASI"
+                  }}
+                  printConfig={config}
+                  forcedReportType={previewTab}
+                />
+              </div>
+
+              <div className="pt-4 border-t border-slate-200 dark:border-zinc-800 mt-4 flex items-center justify-between print:hidden">
+                <span className="text-xs text-slate-500">
+                  Mode Preview: <strong className="text-slate-800 dark:text-zinc-200">{previewTab === "UMUM" ? "Rapor Umum" : "Rapor Kepesantrenan"}</strong> ({previewTab === "UMUM" ? genPaper.paperSize : pesPaper.paperSize} - {previewTab === "UMUM" ? genPaper.orientation : pesPaper.orientation})
+                </span>
                 <button
                   type="button"
                   onClick={() => setShowPreviewModal(false)}
-                  className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 rounded-xl"
+                  className="px-4 py-2 bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 text-slate-800 dark:text-zinc-200 text-xs font-bold rounded-xl"
                 >
-                  <X className="w-5 h-5" />
+                  Tutup Preview
                 </button>
               </div>
             </div>
-
-            <div className="flex-1 overflow-y-auto p-4 bg-slate-100 dark:bg-zinc-950 rounded-xl border border-slate-200 dark:border-zinc-800">
-              <ERaporPrintable
-                student={mockStudent}
-                className="VII-A"
-                homeroomTeacherName="Ustadz Ahmad Rasyid, S.Pd."
-                identity={identity}
-                academicYear="2026/2027"
-                semester={activeSemesterObj?.name || "Semester Ganjil"}
-                umumSubjects={mockUmumSubjects}
-                pondokSubjects={mockPondokSubjects}
-                extracurriculars={mockExtracurriculars as any}
-                homeroomNote={{
-                  academicYearId: "ay-1",
-                  semesterId: "sem-1",
-                  classId: "VII-A",
-                  studentId: "sample-student-1",
-                  studentName: mockStudent.name,
-                  note: "Contoh tampilan catatan wali kelas yang diisi per santri."
-                }}
-                musrifDevelopment={{
-                  academicYearId: "ay-1",
-                  semesterId: "sem-1",
-                  classId: "VII-A",
-                  studentId: "sample-student-1",
-                  studentName: mockStudent.name,
-                  quranProgress: {
-                    tahfidzAchievement: "Juz 30 (An-Naba - An-Nas)",
-                    tilawahLevel: "Tartil & Tajwid Dasar",
-                    description: "Contoh deskripsi kemajuan Al-Qur'an yang diisi oleh Musrif."
-                  },
-                  dailyWorship: {
-                    description: "Contoh deskripsi ibadah harian santri selama di asrama."
-                  },
-                  characterAndAttitude: {
-                    description: "Contoh deskripsi adab, kemandirian, dan sikap santri."
-                  },
-                  completenessStatus: "LENGKAP",
-                  filledAspectCount: 3
-                }}
-                verification={{
-                  academicYearId: "ay-1",
-                  semesterId: "sem-1",
-                  classId: "VII-A",
-                  className: "VII-A",
-                  homeroomTeacherId: "hr-1",
-                  homeroomTeacherName: "Ustadz Ahmad Rasyid, S.Pd.",
-                  status: "TERVERIFIKASI"
-                }}
-                printConfig={config}
-                forcedReportType={previewTab}
-              />
-            </div>
-
-            <div className="pt-4 border-t border-slate-200 dark:border-zinc-800 mt-4 flex items-center justify-between">
-              <span className="text-xs text-slate-500">
-                Mode Preview: <strong className="text-slate-800 dark:text-zinc-200">{previewTab === "UMUM" ? "Rapor Umum" : "Rapor Kepesantrenan"}</strong> ({previewTab === "UMUM" ? genPaper.paperSize : pesPaper.paperSize} - {previewTab === "UMUM" ? genPaper.orientation : pesPaper.orientation})
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowPreviewModal(false)}
-                className="px-4 py-2 bg-slate-200 dark:bg-zinc-800 hover:bg-slate-300 text-slate-800 dark:text-zinc-200 text-xs font-bold rounded-xl"
-              >
-                Tutup Preview
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
