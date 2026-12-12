@@ -12,7 +12,7 @@ import {
   addDoc,
   serverTimestamp 
 } from "firebase/firestore";
-import { db, auth, handleFirestoreError, OperationType } from "../firebase/config";
+import { db, auth, handleFirestoreError, OperationType, firebaseConfig } from "../firebase/config";
 import { 
   TeacherTeachingAttendance, 
   AttendanceDailyStats, 
@@ -27,6 +27,7 @@ import { academicPlanningService } from "./academicPlanning.service";
 import { lessonPeriodService } from "./lessonPeriod.service";
 import { classService } from "./classService";
 import { schoolSettingsService, DEFAULT_TEACHING_ATTENDANCE_SETTINGS } from "./schoolSettings.service";
+import { isUserStatusActive } from "./user.service";
 import { SchoolSettings, Schedule, Subject, LessonPeriod, Class, TeacherAssignment, EmployeeLeave } from "../types";
 import { academicYearService } from "./academicYearService";
 import { semesterService } from "./semester.service";
@@ -38,7 +39,6 @@ import { teacherAssignmentService } from "./teacherAssignment.service";
 import { initializeApp, getApp } from "firebase/app";
 import { getAuth, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import { userService } from "./user.service";
-import firebaseConfigJson from "../../firebase-applet-config.json";
 
 const COLLECTION_NAME = "teacher_teaching_attendances";
 const AUDIT_LOGS_COLLECTION = "teacher_attendance_audit_logs";
@@ -3894,7 +3894,7 @@ export const teacherTeachingAttendanceService = {
       let secondaryApp;
       const appName = `AssistedCheckInAuth_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
       try {
-        secondaryApp = initializeApp(firebaseConfigJson, appName);
+        secondaryApp = initializeApp(firebaseConfig, appName);
       } catch (e) {
         secondaryApp = getApp(appName);
       }
@@ -3928,9 +3928,10 @@ export const teacherTeachingAttendanceService = {
 
       const userData = userDocSnap.data();
 
-      // Enforce active status
-      if (userData.status && userData.status !== "Aktif") {
-        return { success: false, message: `Akun Anda sedang berstatus "${userData.status}". Silakan hubungi Administrator.` };
+      // Enforce active status (aligned with firestore.rules isUserDocActive)
+      if (!isUserStatusActive(userData)) {
+        const statusLabel = userData.status || "Tidak Aktif";
+        return { success: false, message: `Akun Anda sedang berstatus "${statusLabel}". Silakan hubungi Administrator.` };
       }
 
       // Enforce teacherId presence

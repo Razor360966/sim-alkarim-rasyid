@@ -60,8 +60,9 @@ export interface JournalTimelinessRules {
 }
 
 export interface TeachingAttendanceSettings {
-  checkInToleranceMinutes: number; // 5, 10, 15, 20, 30
-  checkOutToleranceMinutes: number; // 5, 10, 15, 20, 30
+  checkInToleranceMinutes: number; // Custom integer >= 0 (in minutes)
+  lateToleranceMinutes?: number; // Custom late tolerance (in minutes, synced with checkInToleranceMinutes)
+  checkOutToleranceMinutes: number; // Custom integer >= 0 (in minutes)
   qrScanCooldownSeconds?: number; // default 30s for Anti Double Scan
   approvalMethod: "automatic" | "manual" | "hybrid";
   pendingValidationConditions: {

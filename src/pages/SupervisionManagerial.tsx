@@ -436,7 +436,7 @@ export default function SupervisionManagerial() {
         </div>
         <h3 className="text-lg font-bold text-slate-800 dark:text-white">Akses Ditolak</h3>
         <p className="text-sm text-slate-500 dark:text-zinc-400 mt-2 max-w-md leading-relaxed">
-          Halaman ini khusus untuk Musrif, Kepala Sekolah, Wakil Kepala Sekolah, dan Yayasan. Akun Anda tidak memiliki hak akses untuk membuka halaman ini.
+          Halaman ini khusus untuk Guru Halaqoh, Kepala Sekolah, Wakil Kepala Sekolah, dan Yayasan. Akun Anda tidak memiliki hak akses untuk membuka halaman ini.
         </p>
       </div>
     );
@@ -456,7 +456,7 @@ export default function SupervisionManagerial() {
             </h1>
           </div>
           <p className="text-slate-500 dark:text-zinc-400 text-sm mt-1">
-            Penjadwalan, pemantauan, dan penilaian hasil supervisi manajerial untuk Wakil Kepala Sekolah, Musrif, dan Tenaga Kependidikan.
+            Penjadwalan, pemantauan, dan penilaian hasil supervisi manajerial untuk Wakil Kepala Sekolah, Guru Halaqoh, dan Tenaga Kependidikan.
           </p>
         </div>
 

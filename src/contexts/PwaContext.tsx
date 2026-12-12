@@ -24,13 +24,18 @@ export const PwaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const { toast } = useToast();
 
-  // 1. Cleanup legacy manual SW or stale cache on mount
+  // 1. Cleanup legacy manual SW or stale cache on mount (and disable SW in dev mode)
   useEffect(() => {
     if (typeof window !== "undefined" && "serviceWorker" in navigator) {
       navigator.serviceWorker
         .getRegistrations()
         .then((registrations) => {
           for (const reg of registrations) {
+            if (import.meta.env.DEV) {
+              console.log("Menonaktifkan Service Worker pada mode development:", reg.scope);
+              reg.unregister();
+              continue;
+            }
             const scriptURL =
               reg.active?.scriptURL ||
               reg.waiting?.scriptURL ||
@@ -85,8 +90,11 @@ export const PwaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [toast]);
 
-  // 3. Register Service Worker using vite-plugin-pwa (Workbox)
+  // 3. Register Service Worker using vite-plugin-pwa (Workbox) in production only
   useEffect(() => {
+    if (import.meta.env.DEV) {
+      return;
+    }
     if (typeof window !== "undefined" && "serviceWorker" in navigator) {
       const updateSW = registerSW({
         onNeedRefresh() {

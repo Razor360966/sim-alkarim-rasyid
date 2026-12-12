@@ -10,7 +10,7 @@ import {
   addDoc,
   serverTimestamp
 } from "firebase/firestore";
-import { db, handleFirestoreError, OperationType } from "../firebase/config";
+import { db, auth, handleFirestoreError, OperationType } from "../firebase/config";
 import { Class } from "../types";
 import { sortClasses } from "../utils/classSorter";
 import { teacherAssignmentService } from "./teacherAssignment.service";
@@ -44,6 +44,7 @@ async function logActivity(
 export const classService = {
   // Get all active classes (excluding soft deleted ones)
   async getClasses(): Promise<Class[]> {
+    if (!auth?.currentUser) return [];
     const colRef = collection(db, COLLECTION_NAME);
     const q = query(colRef, orderBy("name", "asc"));
     try {

@@ -2,10 +2,22 @@ import type { IncomingMessage, ServerResponse } from "http";
 import fs from "fs";
 import path from "path";
 import { initializeApp, cert, getApps, getApp, App } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
+import { getAuth, Auth } from "firebase-admin/auth";
+import { getFirestore, Firestore } from "firebase-admin/firestore";
+import {
+  resolveServerDatabaseConfig,
+  parseServiceAccountConfig,
+  checkFirestoreConnectivity,
+  type CredentialSource,
+} from "../src/firebase/adminDiagnostics";
 
 let adminApp: App | null = null;
-let adminAuth: any = null;
+let adminAuth: Auth | null = null;
+let adminDb: Firestore | null = null;
+let initError: string | null = null;
+let credentialSource: CredentialSource = "uninitialized";
+let serviceAccountConfigured = false;
+let serviceAccountValid = false;
 
 let firebaseConfigJson: any = {};
 try {
@@ -17,26 +29,46 @@ try {
   // Ignore fallback
 }
 
-const projectId = process.env.VITE_FIREBASE_PROJECT_ID || firebaseConfigJson.projectId || "smp-alkarim-rasyid";
+const serverDbConfig = resolveServerDatabaseConfig(process.env, firebaseConfigJson);
+const projectId = serverDbConfig.projectId;
+const configuredFirestoreDatabaseId = serverDbConfig.firestoreDatabaseId;
+const firestoreDatabaseDisplayId = serverDbConfig.firestoreDatabaseDisplayId;
 
 function getAdmin() {
   if (!adminApp) {
+    const parsedSa = parseServiceAccountConfig(
+      process.env.FIREBASE_SERVICE_ACCOUNT_KEY,
+      process.env.VITE_FIREBASE_PROJECT_ID
+    );
+    serviceAccountConfigured = parsedSa.configured;
+
     try {
       if (getApps().length === 0) {
-        if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
-          const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
+        if (parsedSa.valid && parsedSa.serviceAccount) {
           adminApp = initializeApp({
-            credential: cert(sa),
-            projectId: sa.project_id || projectId,
+            credential: cert(parsedSa.serviceAccount),
+            projectId: parsedSa.serviceAccount.project_id || projectId,
           });
+          credentialSource = parsedSa.source;
+          serviceAccountValid = true;
+          initError = null;
         } else {
           adminApp = initializeApp({ projectId });
+          credentialSource = "adc_fallback";
+          serviceAccountValid = false;
+          initError = parsedSa.error || "FIREBASE_SERVICE_ACCOUNT_KEY belum dikonfigurasi; menggunakan fallback ADC (bukan Service Account).";
         }
       } else {
         adminApp = getApp();
+        credentialSource = parsedSa.valid ? parsedSa.source : "adc_fallback";
+        serviceAccountValid = parsedSa.valid;
+        initError = parsedSa.error || initError;
       }
     } catch (e: any) {
-      console.error("[API Health] Firebase Admin init error:", e.message);
+      serviceAccountValid = false;
+      credentialSource = "uninitialized";
+      initError = e?.message || "Firebase Admin init error";
+      console.error("[API Health] Firebase Admin init error:", initError);
     }
   }
 
@@ -44,11 +76,23 @@ function getAdmin() {
     try {
       adminAuth = getAuth(adminApp);
     } catch (e: any) {
-      console.error("[API Health] Firebase Admin Auth error:", e.message);
+      initError = e?.message || initError;
+      console.error("[API Health] Firebase Admin Auth error:", e?.message);
     }
   }
 
-  return { adminAuth };
+  if (adminApp && !adminDb) {
+    try {
+      adminDb = configuredFirestoreDatabaseId
+        ? getFirestore(adminApp, configuredFirestoreDatabaseId)
+        : getFirestore(adminApp);
+    } catch (e: any) {
+      initError = e?.message || initError;
+      console.error("[API Health] Firebase Admin Firestore error:", e?.message);
+    }
+  }
+
+  return { adminAuth, adminDb, initError, credentialSource, serviceAccountConfigured, serviceAccountValid };
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
@@ -69,13 +113,31 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return;
   }
 
-  const { adminAuth: auth } = getAdmin();
+  const {
+    adminAuth: auth,
+    adminDb: dbAdmin,
+    initError: err,
+    credentialSource: credSource,
+    serviceAccountConfigured: saConfigured,
+    serviceAccountValid: saValid,
+  } = getAdmin();
+
+  const firestoreCheck = await checkFirestoreConnectivity(dbAdmin, 3000);
+
   res.statusCode = 200;
   res.end(
     JSON.stringify({
       status: "ok",
       projectId,
+      databaseId: firestoreDatabaseDisplayId,
       adminInitialized: !!auth,
+      serviceAccountConfigured: saConfigured,
+      serviceAccountValid: saValid,
+      credentialSource: credSource,
+      firestoreReachable: firestoreCheck.reachable,
+      firestoreStatus: firestoreCheck.status,
+      firestoreError: firestoreCheck.error,
+      initError: err || null,
     })
   );
 }

@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { onAuthStateChanged } from "firebase/auth";
+import { auth } from "../firebase/config";
 import { APP_CONFIG, AppConfig } from "../config/appConfig";
 import { schoolIdentityService } from "../services/schoolIdentity.service";
 
@@ -16,6 +18,10 @@ export const SchoolIdentityProvider: React.FC<{ children: React.ReactNode }> = (
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   const fetchIdentity = useCallback(async () => {
+    if (!auth?.currentUser) {
+      setIsLoading(false);
+      return;
+    }
     try {
       const data = await schoolIdentityService.getIdentity();
       setIdentity(data);
@@ -27,7 +33,18 @@ export const SchoolIdentityProvider: React.FC<{ children: React.ReactNode }> = (
   }, []);
 
   useEffect(() => {
-    fetchIdentity();
+    if (!auth) {
+      setIsLoading(false);
+      return;
+    }
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      if (firebaseUser) {
+        fetchIdentity();
+      } else {
+        setIsLoading(false);
+      }
+    });
+    return () => unsubscribe();
   }, [fetchIdentity]);
 
   const updateIdentity = useCallback(async (newIdentity: Partial<AppConfig>) => {

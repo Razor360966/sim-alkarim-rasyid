@@ -24,6 +24,7 @@ import {
   buildAssignmentDocId,
   buildVersionedAssignmentDocId
 } from "../utils/docIdHelper";
+import { formatFirestoreErrorMessage } from "../utils/firestoreError";
 
 export { sanitizeDocIdPart, buildAssignmentDocId, buildVersionedAssignmentDocId };
 
@@ -173,7 +174,10 @@ export function computeActiveAssignmentPointer(
   const includePending = Boolean(nextFuture && nextFuture.id !== currentPrimary.id);
 
   const cleanTeacherId =
-    currentPrimary.teacherId && currentPrimary.teacherName !== "Belum Ditentukan"
+    currentPrimary.teacherId &&
+    currentPrimary.teacherId.trim() !== "" &&
+    currentPrimary.teacherId.trim() !== "Belum Ditentukan" &&
+    currentPrimary.teacherName !== "Belum Ditentukan"
       ? currentPrimary.teacherId.trim()
       : "";
 
@@ -195,7 +199,11 @@ export function computeActiveAssignmentPointer(
     effectiveUntil: currentPrimary.effectiveUntil || null,
     pendingAssignmentId: includePending ? (nextFuture!.id || null) : null,
     pendingTeacherId:
-      includePending && nextFuture!.teacherId && nextFuture!.teacherName !== "Belum Ditentukan"
+      includePending &&
+      nextFuture!.teacherId &&
+      nextFuture!.teacherId.trim() !== "" &&
+      nextFuture!.teacherId.trim() !== "Belum Ditentukan" &&
+      nextFuture!.teacherName !== "Belum Ditentukan"
         ? nextFuture!.teacherId.trim()
         : null,
     pendingTeacherName: includePending ? (nextFuture!.teacherName || null) : null,
@@ -350,8 +358,13 @@ export const teacherAssignmentService = {
       });
       return items;
     } catch (error) {
-      console.warn("Could not load active_teacher_assignments pointers:", error);
-      return [];
+      console.error("Could not load active_teacher_assignments pointers:", error);
+      throw new Error(
+        formatFirestoreErrorMessage(
+          error,
+          "memuat penugasan guru aktif (active_teacher_assignments)"
+        )
+      );
     }
   },
 
@@ -404,8 +417,13 @@ export const teacherAssignmentService = {
       });
       return items;
     } catch (error) {
-      console.warn("Could not load active_teacher_assignments pointers:", error);
-      return [];
+      console.error("Could not load active_teacher_assignments pointers by period:", error);
+      throw new Error(
+        formatFirestoreErrorMessage(
+          error,
+          "memuat penugasan guru aktif periode ini (active_teacher_assignments)"
+        )
+      );
     }
   },
 
@@ -833,7 +851,8 @@ export const teacherAssignmentService = {
             matched = dateMatched[0];
           }
         } else {
-          // No date provided: prefer currently active assignment (effective for today)
+          // No date provided: strictly require an assignment active today (effectiveFrom <= today && (!effectiveUntil || effectiveUntil >= today))
+          // Never leak future (effectiveFrom > today) or expired (effectiveUntil < today) records as active!
           const today = getTodayDateString();
           const activeToday = matching.filter((a) => {
             const startOk = !a.effectiveFrom || a.effectiveFrom <= today;
@@ -845,22 +864,20 @@ export const teacherAssignmentService = {
             activeToday.sort((a, b) => (b.effectiveFrom || "").localeCompare(a.effectiveFrom || ""));
             matched = activeToday[0];
           } else {
-            // Fallback 1: any assignment with no effectiveUntil (open-ended)
-            const openEnded = matching.filter((a) => !a.effectiveUntil);
-            if (openEnded.length > 0) {
-              openEnded.sort((a, b) => (b.effectiveFrom || "").localeCompare(a.effectiveFrom || ""));
-              matched = openEnded[0];
-            } else {
-              // Fallback 2: latest updated assignment
-              matched = matching[0];
-            }
+            return {
+              teacherId: "",
+              teacherName: "Belum Ditentukan",
+              source: "unassigned",
+              assignment: matching[0]
+            };
           }
         }
 
         if (matched) {
-          if (matched.teacherId && matched.teacherId.trim() !== "" && matched.teacherName !== "Belum Ditentukan") {
+          const cleanTid = matched.teacherId ? matched.teacherId.trim() : "";
+          if (cleanTid !== "" && cleanTid !== "Belum Ditentukan" && matched.teacherName !== "Belum Ditentukan") {
             return {
-              teacherId: matched.teacherId,
+              teacherId: cleanTid,
               teacherName: matched.teacherName || "Guru Pengampu",
               source: "assignment",
               assignment: matched

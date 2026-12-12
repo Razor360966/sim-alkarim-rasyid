@@ -1,31 +1,23 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
+import { getFirestore, initializeFirestore, memoryLocalCache } from "firebase/firestore";
 import firebaseConfigJson from "../../firebase-applet-config.json";
+import { resolveFirebaseRuntimeConfig } from "./databaseId";
 
 // Read Firebase configuration from environment variables safely, falling back to firebase-applet-config.json
 const metaEnv = (import.meta as any).env || {};
-const apiKey = metaEnv.VITE_FIREBASE_API_KEY || firebaseConfigJson.apiKey;
-const authDomain = metaEnv.VITE_FIREBASE_AUTH_DOMAIN || firebaseConfigJson.authDomain;
-const projectId = metaEnv.VITE_FIREBASE_PROJECT_ID || firebaseConfigJson.projectId;
-const storageBucket = metaEnv.VITE_FIREBASE_STORAGE_BUCKET || firebaseConfigJson.storageBucket;
-const messagingSenderId = metaEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || firebaseConfigJson.messagingSenderId;
-const appId = metaEnv.VITE_FIREBASE_APP_ID || firebaseConfigJson.appId;
-const firestoreDatabaseId = metaEnv.VITE_FIREBASE_FIRESTORE_DATABASE_ID;
-const measurementId = metaEnv.VITE_FIREBASE_MEASUREMENT_ID || firebaseConfigJson.measurementId;
+const resolvedRuntime = resolveFirebaseRuntimeConfig(metaEnv, firebaseConfigJson);
+
+export const firebaseConfig = resolvedRuntime.firebaseConfig;
+export const firestoreDatabaseId = resolvedRuntime.firestoreDatabaseId;
+export const firestoreDatabaseDisplayId = resolvedRuntime.firestoreDatabaseDisplayId;
 
 // Check if Firebase is properly configured
-export const isFirebaseConfigured = !!(apiKey && projectId && appId);
-
-const firebaseConfig = {
-  apiKey,
-  authDomain,
-  projectId,
-  storageBucket,
-  messagingSenderId,
-  appId,
-  measurementId,
-};
+export const isFirebaseConfigured = !!(
+  firebaseConfig.apiKey &&
+  firebaseConfig.projectId &&
+  firebaseConfig.appId
+);
 
 let app: any = null;
 let auth: any = null;
@@ -34,17 +26,20 @@ let db: any = null;
 if (isFirebaseConfigured) {
   app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
   auth = getAuth(app);
-  // Support custom databaseId if configured, or fallback to default. Use persistent local cache.
+  // Use memoryLocalCache + experimentalAutoDetectLongPolling to prevent IndexedDB multi-tab lock
+  // and WebChannel streaming stalls inside iframes/proxies during initial auth verification.
+  const firestoreSettings = {
+    localCache: memoryLocalCache(),
+    experimentalAutoDetectLongPolling: true,
+    ignoreUndefinedProperties: true
+  };
   try {
-    db = initializeFirestore(app, {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager()
-      }),
-      ignoreUndefinedProperties: true
-    });
+    db = firestoreDatabaseId
+      ? initializeFirestore(app, firestoreSettings, firestoreDatabaseId)
+      : initializeFirestore(app, firestoreSettings);
   } catch (err) {
-    // If already initialized, fallback to getFirestore
-    db = getFirestore(app);
+    // If already initialized, fallback to getFirestore without databaseId for default DB
+    db = firestoreDatabaseId ? getFirestore(app, firestoreDatabaseId) : getFirestore(app);
   }
 }
 

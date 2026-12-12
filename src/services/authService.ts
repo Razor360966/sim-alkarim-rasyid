@@ -1,7 +1,7 @@
-import { 
-  signInWithEmailAndPassword, 
-  createUserWithEmailAndPassword, 
-  signOut, 
+import {
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut,
   onAuthStateChanged,
   User
 } from "firebase/auth";
@@ -9,59 +9,213 @@ import { doc, setDoc, getDoc, serverTimestamp } from "firebase/firestore";
 import { auth, db } from "../firebase/config";
 import { UserProfile } from "../types";
 
+export class AuthServiceError extends Error {
+  code: string;
+  cause?: unknown;
+
+  constructor(code: string, message: string, cause?: unknown) {
+    super(message);
+    this.name = "AuthServiceError";
+    this.code = code;
+    this.cause = cause;
+  }
+}
+
+export interface AuthServiceFirestoreDocSnapshot {
+  exists: () => boolean;
+  data: () => Record<string, any> | undefined;
+}
+
+export interface AuthServiceDeps {
+  signIn?: (email: string, password: string) => Promise<{ user: User }>;
+  createAuthUser?: (email: string, password: string) => Promise<{ user: User }>;
+  signOutFn?: () => Promise<void>;
+  getUserDoc?: (uid: string) => Promise<AuthServiceFirestoreDocSnapshot>;
+  writeUserDoc?: (uid: string, payload: Record<string, any>, options?: { merge?: boolean }) => Promise<void>;
+  isOnline?: () => boolean;
+  storage?: Pick<Storage, "getItem" | "setItem"> | null;
+}
+
+function resolveStorage(deps?: AuthServiceDeps): Pick<Storage, "getItem" | "setItem"> | null {
+  if (deps && "storage" in deps) {
+    return deps.storage ?? null;
+  }
+  if (typeof localStorage !== "undefined") {
+    return localStorage;
+  }
+  return null;
+}
+
+function checkIsOnline(deps?: AuthServiceDeps): boolean {
+  if (deps?.isOnline) {
+    return deps.isOnline();
+  }
+  if (typeof navigator !== "undefined" && typeof navigator.onLine === "boolean") {
+    return navigator.onLine;
+  }
+  return true;
+}
+
+export function classifyFirestoreAuthError(error: unknown, fallbackMessage: string): AuthServiceError {
+  if (error instanceof AuthServiceError) {
+    return error;
+  }
+
+  const rawCode =
+    typeof (error as any)?.code === "string" ? (error as any).code.trim().toLowerCase() : "";
+  const rawMessage = error instanceof Error ? error.message : String(error || "");
+  const lowerMsg = rawMessage.toLowerCase();
+
+  let code = rawCode || "unknown";
+  if (code.startsWith("firestore/")) {
+    code = code.slice("firestore/".length);
+  }
+
+  if (code === "unavailable" || lowerMsg.includes("unavailable") || lowerMsg.includes("not_found")) {
+    return new AuthServiceError(
+      "unavailable",
+      "Server Firestore tidak dapat dijangkau (unavailable). Periksa koneksi internet atau konfigurasi database Firestore.",
+      error
+    );
+  }
+
+  if (
+    code === "permission-denied" ||
+    lowerMsg.includes("permission-denied") ||
+    lowerMsg.includes("missing or insufficient permissions")
+  ) {
+    return new AuthServiceError(
+      "permission-denied",
+      "Akses membaca atau menulis profil pengguna di Firestore ditolak (permission-denied).",
+      error
+    );
+  }
+
+  if (code === "unauthenticated" || lowerMsg.includes("unauthenticated")) {
+    return new AuthServiceError(
+      "unauthenticated",
+      "Sesi autentikasi tidak valid atau kedaluwarsa saat mengakses Firestore (unauthenticated).",
+      error
+    );
+  }
+
+  if (code === "deadline-exceeded" || lowerMsg.includes("timeout") || lowerMsg.includes("batas waktu")) {
+    return new AuthServiceError(
+      "deadline-exceeded",
+      "Permintaan ke Firestore melebihi batas waktu. Periksa koneksi internet Anda lalu coba lagi.",
+      error
+    );
+  }
+
+  if (
+    code === "network-request-failed" ||
+    lowerMsg.includes("offline") ||
+    lowerMsg.includes("network") ||
+    lowerMsg.includes("failed to get document")
+  ) {
+    return new AuthServiceError(
+      "unavailable",
+      "Koneksi jaringan atau Firestore bermasalah sehingga profil pengguna belum dapat diverifikasi.",
+      error
+    );
+  }
+
+  return new AuthServiceError(code, rawMessage || fallbackMessage, error);
+}
+
+function mapFirestoreProfileData(uid: string, rawData: Record<string, any>): UserProfile {
+  const normalizedRoles =
+    Array.isArray(rawData.roles) && rawData.roles.length > 0
+      ? rawData.roles
+      : rawData.role
+        ? [rawData.role]
+        : [];
+  const primaryRole = rawData.role || normalizedRoles[0] || "";
+  const email = typeof rawData.email === "string" ? rawData.email : "";
+  const fallbackName = email.includes("@") ? email.split("@")[0] : "";
+
+  return {
+    ...(rawData as UserProfile),
+    uid,
+    userId: typeof rawData.userId === "string" && rawData.userId.trim() ? rawData.userId : uid,
+    email,
+    displayName: rawData.displayName || rawData.name || fallbackName || "User",
+    role: primaryRole,
+    roles: normalizedRoles.length > 0 ? normalizedRoles : primaryRole ? [primaryRole] : [],
+    teacherId: rawData.teacherId ?? null,
+    teacherName: rawData.teacherName ?? null,
+    createdAt: rawData.createdAt?.toDate ? rawData.createdAt.toDate().toISOString() : rawData.createdAt,
+  };
+}
+
 export const authService = {
-  // Login user
-  async login(email: string, password: string): Promise<UserProfile> {
-    const userCredential = await signInWithEmailAndPassword(auth, email, password);
-    const user = userCredential.user;
-    
-    // Fetch profile
-    const profile = await this.getUserProfile(user.uid);
+  // Authenticate Firebase credentials only without modifying or auto-creating Firestore profile
+  async authenticate(email: string, password: string, _deps?: AuthServiceDeps): Promise<User> {
+    const signInFn =
+      _deps?.signIn ?? ((targetEmail: string, targetPass: string) => signInWithEmailAndPassword(auth, targetEmail, targetPass));
+    const userCredential = await signInFn(email, password);
+    return userCredential.user;
+  },
+
+  // Login user and read verified profile from Firestore (never fabricates a profile on Firestore errors)
+  async login(email: string, password: string, _deps?: AuthServiceDeps): Promise<UserProfile> {
+    const user = await this.authenticate(email, password, _deps);
+    const profile = await this.getUserProfile(user.uid, _deps);
+
     if (!profile) {
-      // Create default profile if not exists (Least Privilege: defaults to operator, admin reserved for superadmin)
-      const isSuperAdmin = (user.email || email).toLowerCase() === "razor6155@gmail.com";
-      const assignedRole = isSuperAdmin ? "admin" : "operator";
-      const newProfile: UserProfile = {
-        uid: user.uid,
-        email: user.email || email,
-        displayName: user.displayName || email.split("@")[0],
-        role: assignedRole,
-        roles: [assignedRole],
-        createdAt: new Date().toISOString()
-      };
-      await this.saveUserProfile(newProfile);
-      return newProfile;
+      throw new AuthServiceError(
+        "profile-not-found",
+        "Autentikasi berhasil, tetapi dokumen profil pengguna tidak ditemukan di Firestore."
+      );
     }
+
     return profile;
   },
 
   // Register user
-  async register(email: string, password: string, displayName: string, role: "admin" | "guru" | "pimpinan"): Promise<UserProfile> {
-    const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+  async register(
+    email: string,
+    password: string,
+    displayName: string,
+    role: "admin" | "guru" | "pimpinan",
+    _deps?: AuthServiceDeps
+  ): Promise<UserProfile> {
+    const createFn =
+      _deps?.createAuthUser ??
+      ((targetEmail: string, targetPass: string) => createUserWithEmailAndPassword(auth, targetEmail, targetPass));
+    const userCredential = await createFn(email, password);
     const user = userCredential.user;
-    
+
     const profile: UserProfile = {
       uid: user.uid,
+      userId: user.uid,
       email: email,
       displayName: displayName,
       role: role,
+      roles: [role],
       createdAt: new Date().toISOString()
     };
-    
-    await this.saveUserProfile(profile);
+
+    await this.saveUserProfile(profile, _deps);
     return profile;
   },
 
   // Logout user
-  async logout(): Promise<void> {
-    await signOut(auth);
+  async logout(_deps?: AuthServiceDeps): Promise<void> {
+    if (_deps?.signOutFn) {
+      await _deps.signOutFn();
+      return;
+    }
+    if (auth) {
+      await signOut(auth);
+    }
   },
 
   // Get current authenticated user details from Firestore
-  async getCurrentUserProfile(): Promise<UserProfile | null> {
-    const currentUser = auth.currentUser;
+  async getCurrentUserProfile(_deps?: AuthServiceDeps): Promise<UserProfile | null> {
+    const currentUser = auth?.currentUser;
     if (!currentUser) return null;
-    return this.getUserProfile(currentUser.uid);
+    return this.getUserProfile(currentUser.uid, _deps);
   },
 
   // Listen to auth state changes
@@ -69,93 +223,137 @@ export const authService = {
     return onAuthStateChanged(auth, callback);
   },
 
-  // Helper to fetch user profile
-  async getUserProfile(uid: string): Promise<UserProfile | null> {
+  // Read user profile from Firestore.
+  // Returns `null` ONLY when Firestore read succeeded and the document does not exist.
+  // Propagates all connectivity, unavailable, permission-denied, unauthenticated, and timeout errors.
+  async getUserProfile(uid: string, _deps?: AuthServiceDeps): Promise<UserProfile | null> {
     if (!uid || uid === "undefined") {
-      console.warn("authService.getUserProfile called with invalid uid:", uid);
-      return null;
+      throw new AuthServiceError("invalid-argument", "UID pengguna tidak valid untuk membaca profil.");
     }
-    const cacheKey = `user_profile_${uid}`;
-    let cachedProfile: UserProfile | null = null;
-    
-    // Attempt to load from localStorage cache first
-    try {
-      const cachedStr = localStorage.getItem(cacheKey);
-      if (cachedStr) {
-        cachedProfile = JSON.parse(cachedStr);
-      }
-    } catch (e) {
-      console.warn("Failed to read from localStorage cache:", e);
+
+    if (!checkIsOnline(_deps)) {
+      throw new AuthServiceError(
+        "unavailable",
+        "Perangkat sedang offline. Profil pengguna belum dapat diverifikasi dari Firestore."
+      );
     }
 
     try {
-      // If we are explicitly offline, return cache immediately to prevent waiting for timeout
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
-        console.log("Client is currently offline. Returning cached profile.");
-        if (cachedProfile) {
-          cachedProfile.uid = uid;
-          cachedProfile.userId = uid;
-        }
-        return cachedProfile;
+      const docSnap = _deps?.getUserDoc
+        ? await _deps.getUserDoc(uid)
+        : await getDoc(doc(db, "users", uid));
+
+      if (!docSnap.exists()) {
+        return null;
       }
 
-      const docRef = doc(db, "users", uid);
-      const docSnap = await getDoc(docRef);
-      if (docSnap.exists()) {
-        const profile = docSnap.data() as UserProfile;
-        profile.uid = uid;
-        profile.userId = uid;
+      const rawData = docSnap.data() || {};
+      if (rawData.isDeleted === true) {
+        return null;
+      }
+
+      const profile = mapFirestoreProfileData(uid, rawData);
+
+      const storage = resolveStorage(_deps);
+      if (storage) {
         try {
-          localStorage.setItem(cacheKey, JSON.stringify(profile));
-        } catch (e) {
-          console.warn("Failed to write user profile to localStorage:", e);
+          storage.setItem(`user_profile_${uid}`, JSON.stringify(profile));
+        } catch (cacheErr) {
+          console.warn("Failed to update user profile cache:", cacheErr);
         }
-        return profile;
       }
-      if (cachedProfile) {
-        cachedProfile.uid = uid;
-        cachedProfile.userId = uid;
-      }
-      return cachedProfile;
-    } catch (error: any) {
-      const isOfflineError = error?.message?.includes("offline") || (typeof navigator !== "undefined" && !navigator.onLine);
-      if (isOfflineError) {
-        console.warn("Error fetching user profile (offline/transient):", error?.message || error);
+
+      return profile;
+    } catch (error) {
+      const classified = classifyFirestoreAuthError(
+        error,
+        "Gagal membaca profil pengguna dari Firestore."
+      );
+      if (classified.code === "unavailable") {
+        console.warn("Firestore unavailable while reading user profile:", classified.message);
       } else {
-        console.error("Error fetching user profile:", error);
+        console.error("Error fetching user profile from Firestore:", classified);
       }
-      // Fallback to cache on error / offline
-      if (cachedProfile) {
-        cachedProfile.uid = uid;
-        cachedProfile.userId = uid;
-      }
-      return cachedProfile;
+      throw classified;
     }
   },
 
-  // Helper to save/update user profile
-  async saveUserProfile(profile: UserProfile): Promise<void> {
-    const cacheKey = `user_profile_${profile.uid}`;
-    try {
-      localStorage.setItem(cacheKey, JSON.stringify(profile));
-    } catch (e) {
-      console.warn("Failed to write user profile to localStorage:", e);
+  // Save/update user profile in Firestore without swallowing write errors
+  // and without overwriting existing role/roles/teacherId.
+  async saveUserProfile(profile: UserProfile, _deps?: AuthServiceDeps): Promise<void> {
+    if (!profile?.uid || profile.uid === "undefined") {
+      throw new AuthServiceError("invalid-argument", "UID pengguna wajib diisi saat menyimpan profil.");
+    }
+
+    if (!checkIsOnline(_deps)) {
+      throw new AuthServiceError(
+        "unavailable",
+        "Perangkat sedang offline. Perubahan profil gagal disimpan ke Firestore."
+      );
     }
 
     try {
-      const docRef = doc(db, "users", profile.uid);
-      await setDoc(docRef, {
-        ...profile,
-        updatedAt: serverTimestamp()
-      }, { merge: true });
-    } catch (error: any) {
-      const isOfflineError = error?.message?.includes("offline") || (typeof navigator !== "undefined" && !navigator.onLine);
-      if (isOfflineError) {
-        console.warn("Error saving user profile to firestore (offline/transient):", error?.message || error);
-      } else {
-        console.error("Error saving user profile to firestore (offline?):", error);
+      let existingData: Record<string, any> | null = null;
+      if (_deps?.getUserDoc) {
+        const existingSnap = await _deps.getUserDoc(profile.uid);
+        if (existingSnap.exists()) {
+          existingData = existingSnap.data() || {};
+        }
+      } else if (!_deps?.writeUserDoc && db) {
+        const existingSnap = await getDoc(doc(db, "users", profile.uid));
+        if (existingSnap.exists()) {
+          existingData = existingSnap.data() || {};
+        }
       }
-      // Do not throw so that local/offline flow is not blocked
+
+      const payload: Record<string, any> = {
+        ...profile,
+        userId: profile.userId || profile.uid,
+        updatedAt: serverTimestamp()
+      };
+
+      // Preserve existing authoritative role, roles, and teacherId on existing user profiles
+      if (existingData) {
+        if (existingData.role !== undefined) {
+          payload.role = existingData.role;
+        }
+        if (existingData.roles !== undefined) {
+          payload.roles = existingData.roles;
+        }
+        if (existingData.teacherId !== undefined) {
+          payload.teacherId = existingData.teacherId;
+        }
+      }
+
+      if (_deps?.writeUserDoc) {
+        await _deps.writeUserDoc(profile.uid, payload, { merge: true });
+      } else {
+        await setDoc(doc(db, "users", profile.uid), payload, { merge: true });
+      }
+
+      const storage = resolveStorage(_deps);
+      if (storage) {
+        try {
+          const cachedPayload = existingData
+            ? {
+                ...profile,
+                role: existingData.role ?? profile.role,
+                roles: existingData.roles ?? profile.roles,
+                teacherId: existingData.teacherId ?? profile.teacherId
+              }
+            : profile;
+          storage.setItem(`user_profile_${profile.uid}`, JSON.stringify(cachedPayload));
+        } catch (cacheErr) {
+          console.warn("Failed to write user profile cache:", cacheErr);
+        }
+      }
+    } catch (error) {
+      const classified = classifyFirestoreAuthError(
+        error,
+        "Gagal menyimpan profil pengguna ke Firestore."
+      );
+      console.error("Error saving user profile to Firestore:", classified);
+      throw classified;
     }
   }
 };

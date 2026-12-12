@@ -10,7 +10,7 @@ import {
   updateDoc,
   deleteDoc
 } from "firebase/firestore";
-import { db, handleFirestoreError, OperationType } from "../firebase/config";
+import { db, auth, handleFirestoreError, OperationType } from "../firebase/config";
 import { classService } from "./classService";
 import { curriculumMatrixService } from "./curriculumMatrixService";
 import { lessonPeriodService } from "./lessonPeriod.service";
@@ -204,6 +204,7 @@ export interface ScheduleMetrics {
 export const scheduleService = {
   // 1. Get all schedules for active Academic Year & Semester (SSoT: 1 Slot = 1 Canonical Schedule)
   async getSchedules(academicYearId?: string, semesterId?: string): Promise<Schedule[]> {
+    if (!auth?.currentUser) return [];
     try {
       let q = query(collection(db, COLLECTION_NAME));
       if (academicYearId) {

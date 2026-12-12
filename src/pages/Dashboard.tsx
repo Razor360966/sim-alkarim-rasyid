@@ -15,6 +15,7 @@ import { scheduleService } from "../services/schedule.service";
 import { lessonPeriodService } from "../services/lessonPeriod.service";
 import { AcademicSupervision, ManagerialSupervision } from "../types/supervision.types";
 import { useAuth } from "../contexts/AuthContext";
+import { auth } from "../firebase/config";
 import { Link, useNavigate } from "react-router-dom";
 import { academicPlanningService } from "../services/academicPlanning.service";
 import { executiveDashboardService } from "../services/executiveDashboard.service";
@@ -129,6 +130,8 @@ export const Dashboard: React.FC = () => {
     return parts[0] * 60 + parts[1];
   };
 
+  const isAuthReady = !!user?.uid && !!auth?.currentUser;
+
   // Set viewingRole to currentRole when user's primary role changes
   React.useEffect(() => {
     if (currentRole) {
@@ -138,13 +141,16 @@ export const Dashboard: React.FC = () => {
 
   // Seeding initial data for Executive Dashboard collections (Student Character & Sarpras)
   React.useEffect(() => {
-    executiveDashboardService.seedInitialDataIfEmpty().catch(console.error);
-  }, []);
+    if (isAuthReady && isExecutive) {
+      executiveDashboardService.seedInitialDataIfEmpty().catch(console.error);
+    }
+  }, [isAuthReady, isExecutive]);
 
   const [events, setEvents] = React.useState<any[]>([]);
   React.useEffect(() => {
+    if (!isAuthReady) return;
     academicPlanningService.getCalendarEvents().then(setEvents).catch(console.error);
-  }, []);
+  }, [isAuthReady]);
 
   const getCategoryStyles = (categoryName: string) => {
     const norm = (categoryName || "").trim().toLowerCase();
@@ -273,82 +279,98 @@ export const Dashboard: React.FC = () => {
   // Queries
   const { data: students = [], isLoading: isLoadingStudents } = useQuery({
     queryKey: ["students"],
-    queryFn: studentService.getStudents
+    queryFn: studentService.getStudents,
+    enabled: isAuthReady
   });
 
   const { data: teachers = [], isLoading: isLoadingTeachers } = useQuery({
     queryKey: ["teachers"],
-    queryFn: teacherService.getTeachers
+    queryFn: teacherService.getTeachers,
+    enabled: isAuthReady
   });
 
   const { data: classes = [], isLoading: isLoadingClasses } = useQuery({
     queryKey: ["classes"],
-    queryFn: classService.getClasses
+    queryFn: classService.getClasses,
+    enabled: isAuthReady
   });
 
   const { data: subjects = [], isLoading: isLoadingSubjects } = useQuery({
     queryKey: ["subjects"],
-    queryFn: subjectService.getSubjects
+    queryFn: subjectService.getSubjects,
+    enabled: isAuthReady
   });
 
   const { data: academicYears = [], isLoading: isLoadingYears } = useQuery({
     queryKey: ["academicYears"],
-    queryFn: academicYearService.getAcademicYears
+    queryFn: academicYearService.getAcademicYears,
+    enabled: isAuthReady
   });
 
   const { data: semesters = [] } = useQuery({
     queryKey: ["semesters"],
-    queryFn: semesterService.getSemesters
+    queryFn: semesterService.getSemesters,
+    enabled: isAuthReady
   });
 
   const { data: academicSupervisions = [] } = useQuery<AcademicSupervision[]>({
     queryKey: ["academicSupervisions"],
-    queryFn: () => supervisionService.getAcademicSupervisions()
+    queryFn: () => supervisionService.getAcademicSupervisions(),
+    enabled: isAuthReady
   });
 
   const { data: managerialSupervisions = [] } = useQuery<ManagerialSupervision[]>({
     queryKey: ["managerialSupervisions"],
-    queryFn: () => supervisionService.getManagerialSupervisions()
+    queryFn: () => supervisionService.getManagerialSupervisions(),
+    enabled: isAuthReady
   });
 
   const { data: curriculumMatrix = [] } = useQuery({
     queryKey: ["curriculumMatrix"],
-    queryFn: curriculumMatrixService.getCurriculumMatrix
+    queryFn: curriculumMatrixService.getCurriculumMatrix,
+    enabled: isAuthReady
   });
 
   const { data: allAnnualPrograms = [] } = useQuery({
     queryKey: ["allAnnualPrograms"],
-    queryFn: curriculumPlanningService.getAllAnnualPrograms
+    queryFn: curriculumPlanningService.getAllAnnualPrograms,
+    enabled: isAuthReady
   });
 
   const { data: allSemesterPrograms = [] } = useQuery({
     queryKey: ["allSemesterPrograms"],
-    queryFn: curriculumPlanningService.getAllSemesterPrograms
+    queryFn: curriculumPlanningService.getAllSemesterPrograms,
+    enabled: isAuthReady
   });
 
   const { data: allLessonPlans = [] } = useQuery({
     queryKey: ["allLessonPlans"],
-    queryFn: () => lessonPlanService.getLessonPlans()
+    queryFn: () => lessonPlanService.getLessonPlans(),
+    enabled: isAuthReady
   });
 
   const { data: allTeachingJournals = [] } = useQuery({
     queryKey: ["allTeachingJournals"],
-    queryFn: () => teachingJournalService.getAll()
+    queryFn: () => teachingJournalService.getAll(),
+    enabled: isAuthReady
   });
 
   const { data: disciplineData } = useQuery({
     queryKey: ["teacherDisciplineMetrics"],
-    queryFn: () => teacherDisciplineService.getDisciplineMetrics({})
+    queryFn: () => teacherDisciplineService.getDisciplineMetrics({}),
+    enabled: isAuthReady
   });
 
   const { data: allSchedules = [] } = useQuery({
     queryKey: ["schedules"],
-    queryFn: () => scheduleService.getSchedules()
+    queryFn: () => scheduleService.getSchedules(),
+    enabled: isAuthReady
   });
 
   const { data: allLessonPeriods = [] } = useQuery({
     queryKey: ["lessonPeriods"],
-    queryFn: () => lessonPeriodService.getLessonPeriods()
+    queryFn: () => lessonPeriodService.getLessonPeriods(),
+    enabled: isAuthReady
   });
 
   const activeAcademicYearObj = academicYears.find(y => y.isActive) || academicYears[0];
@@ -357,7 +379,7 @@ export const Dashboard: React.FC = () => {
   const { data: allTeacherAssignments = [] } = useQuery({
     queryKey: ["teacher_assignments", activeAcademicYearObj?.id, activeSemesterObj?.id],
     queryFn: () => teacherAssignmentService.getTeacherAssignmentsByPeriod(activeAcademicYearObj?.id || "", activeSemesterObj?.id || ""),
-    enabled: !!activeAcademicYearObj?.id && !!activeSemesterObj?.id
+    enabled: isAuthReady && !!activeAcademicYearObj?.id && !!activeSemesterObj?.id
   });
 
   const { data: realTeachingAnalysis } = useQuery({
@@ -366,75 +388,75 @@ export const Dashboard: React.FC = () => {
       if (!activeAcademicYearObj?.id || !activeSemesterObj?.id) return null;
       return realTeachingHoursService.getRealTeachingHoursAnalysis(activeAcademicYearObj.id, activeSemesterObj.id);
     },
-    enabled: !!activeAcademicYearObj?.id && !!activeSemesterObj?.id
+    enabled: isAuthReady && !!activeAcademicYearObj?.id && !!activeSemesterObj?.id
   });
 
   const { data: todayTeachingAttendance } = useQuery({
     queryKey: ["todayTeachingAttendance", todayStr, activeAcademicYearObj?.id, activeSemesterObj?.id],
     queryFn: () => teacherTeachingAttendanceService.getAttendanceForDate(todayStr, activeAcademicYearObj?.id, activeSemesterObj?.id),
-    enabled: !!todayStr
+    enabled: isAuthReady && !!todayStr
   });
 
   // --- EXECUTIVE & COMMAND CENTER SPECIFIC QUERIES ---
   const { data: studentViolations = [] } = useQuery({
     queryKey: ["studentViolations"],
     queryFn: () => executiveDashboardService.getViolations(),
-    enabled: isExecutive
+    enabled: isAuthReady && isExecutive
   });
 
   const { data: studentRewards = [] } = useQuery({
     queryKey: ["studentRewards"],
     queryFn: () => executiveDashboardService.getRewards(),
-    enabled: isExecutive
+    enabled: isAuthReady && isExecutive
   });
 
   const { data: sarprasInventory = [] } = useQuery({
     queryKey: ["sarprasInventory"],
     queryFn: () => executiveDashboardService.getInventory(),
-    enabled: isExecutive
+    enabled: isAuthReady && isExecutive
   });
 
   const { data: sarprasMaintenance = [] } = useQuery({
     queryKey: ["sarprasMaintenance"],
     queryFn: () => executiveDashboardService.getMaintenance(),
-    enabled: isExecutive
+    enabled: isAuthReady && isExecutive
   });
 
   const { data: allHalaqahGroups = [] } = useQuery({
     queryKey: ["allHalaqahGroupsExecutive"],
     queryFn: () => halaqahGroupService.getGroups(),
-    enabled: isExecutive
+    enabled: isAuthReady && isExecutive
   });
 
   const { data: allMusrifJournals = [] } = useQuery({
     queryKey: ["allMusrifJournalsExecutive"],
     queryFn: () => musrifJournalService.getAll(),
-    enabled: isExecutive
+    enabled: isAuthReady && isExecutive
   });
 
   // Musrif specific data queries
   const { data: myGroups = [] } = useQuery({
     queryKey: ["myHalaqahGroups", user?.userId],
     queryFn: () => halaqahGroupService.getGroups(user?.userId),
-    enabled: (viewingRole === "musrif" || isExecutive) && !!user?.userId
+    enabled: isAuthReady && (viewingRole === "musrif" || isExecutive) && !!user?.userId
   });
 
   const { data: allMembers = [] } = useQuery({
     queryKey: ["allHalaqahMembers"],
     queryFn: () => halaqahGroupService.getAllMembers(),
-    enabled: viewingRole === "musrif" || isExecutive
+    enabled: isAuthReady && (viewingRole === "musrif" || isExecutive)
   });
 
   const { data: myJournals = [] } = useQuery({
     queryKey: ["myMusrifJournals", user?.userId],
     queryFn: () => musrifJournalService.getByMusrif(user?.userId || ""),
-    enabled: (viewingRole === "musrif" || isExecutive) && !!user?.userId
+    enabled: isAuthReady && (viewingRole === "musrif" || isExecutive) && !!user?.userId
   });
 
   const { data: allJournalDetails = [] } = useQuery({
     queryKey: ["allJournalDetails"],
     queryFn: () => musrifJournalService.getAllJournalDetails(),
-    enabled: viewingRole === "musrif" || isExecutive
+    enabled: isAuthReady && (viewingRole === "musrif" || isExecutive)
   });
 
   // Compute Musrif Stats

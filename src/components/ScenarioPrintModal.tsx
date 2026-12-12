@@ -363,15 +363,18 @@ export const ScenarioPrintModal: React.FC<Props> = ({
 
     const totalWeight = Object.values(weights).reduce((a, b) => a + b, 0);
 
+    const AVAILABLE_CLASS_PERCENT = 83.0; // Remaining width after Hari (6.0%), Waktu (7.5%), JP (3.5%)
     const percents: Record<string, number> = {};
     let allocatedTotal = 0;
 
     masterGradeColumns.forEach((col, idx) => {
       if (idx === masterGradeColumns.length - 1) {
-        // Last column gets exact remaining percent to guarantee 100% sum
-        percents[col.key] = Math.max(10, 100 - allocatedTotal);
+        // Last column gets exact remaining percent to guarantee exact 83.0% sum
+        const remaining = Math.round((AVAILABLE_CLASS_PERCENT - allocatedTotal) * 10) / 10;
+        percents[col.key] = Math.max(8, remaining);
       } else {
-        const p = Math.round((weights[col.key] / totalWeight) * 100);
+        const raw = (weights[col.key] / totalWeight) * AVAILABLE_CLASS_PERCENT;
+        const p = Math.round(raw * 10) / 10;
         percents[col.key] = p;
         allocatedTotal += p;
       }
@@ -733,7 +736,7 @@ export const ScenarioPrintModal: React.FC<Props> = ({
         @media print {
           @page {
             size: ${isLandscape ? "A4 landscape" : "A4 portrait"};
-            margin: 8mm 10mm;
+            margin: ${isLandscape ? "6mm 8mm" : "8mm 10mm"};
           }
 
           /* 1. Sembunyikan seluruh UI web/aplikasi (di dalam #root) saat mode cetak skenario aktif */
@@ -809,9 +812,22 @@ export const ScenarioPrintModal: React.FC<Props> = ({
             overflow: visible !important;
           }
           .master-timetable {
-            table-layout: auto !important;
+            table-layout: fixed !important;
             width: 100% !important;
             border-collapse: collapse !important;
+          }
+          .master-timetable thead {
+            display: table-header-group !important;
+          }
+          .master-timetable tr {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+          }
+          .master-timetable th,
+          .master-timetable td {
+            box-sizing: border-box !important;
+            word-wrap: break-word !important;
+            overflow-wrap: break-word !important;
           }
         }
       `}</style>
@@ -1238,20 +1254,20 @@ export const ScenarioPrintModal: React.FC<Props> = ({
                   )}
 
                   {/* Formal 3-Column Signatures */}
-                  <div className="pt-6 border-t border-slate-200 grid grid-cols-3 gap-6 text-center text-xs print-avoid-break">
+                  <div className="pt-4 print:pt-2 border-t border-slate-200 grid grid-cols-3 gap-6 print:gap-2 text-center text-xs print:text-[10px] print-avoid-break">
                     <div>
                       <p className="font-semibold text-slate-700">Wakakur / Tim Kurikulum,</p>
-                      <div className="h-16" />
+                      <div className="h-12 print:h-8" />
                       <p className="font-bold underline text-slate-900">{scenario.createdByName}</p>
                     </div>
                     <div>
                       <p className="font-semibold text-slate-700">Mengetahui, Kepala Sekolah</p>
-                      <div className="h-16" />
+                      <div className="h-12 print:h-8" />
                       <p className="font-bold underline text-slate-900">Ustadz Kepala Sekolah, M.Pd.</p>
                     </div>
                     <div>
                       <p className="font-semibold text-slate-700">Pimpinan Pondok Pesantren</p>
-                      <div className="h-16" />
+                      <div className="h-12 print:h-8" />
                       <p className="font-bold underline text-slate-900">Mudir / Pengasuh Pondok</p>
                     </div>
                   </div>
@@ -1270,16 +1286,16 @@ export const ScenarioPrintModal: React.FC<Props> = ({
             - Tepat satu blok tanda tangan di bagian paling bawah
            ========================================================================= */}
         {printView === "GENERAL_SCHEDULE" && (
-          <div className="space-y-4">
+          <div className="space-y-3 print:space-y-1.5">
             {/* Warning Strip */}
-            <div className="border border-amber-400 bg-amber-50/90 rounded-lg p-2 text-center print:border-amber-500">
-              <span className="text-[11px] font-black uppercase tracking-wider text-amber-900">
+            <div className="border border-amber-400 bg-amber-50/90 rounded-md py-1 px-2.5 text-center print:border-amber-500 print:py-0.5 print:mb-1">
+              <span className="text-[10px] font-black uppercase tracking-wider text-amber-900">
                 ⚠️ DOKUMEN RANCANGAN JADWAL BAYANGAN — BUKAN JADWAL OPERASIONAL RESMI
               </span>
             </div>
 
             {/* Header: Jadwal Mata Pelajaran Induk */}
-            <div className="border-b-2 border-slate-900 pb-3 flex items-start justify-between">
+            <div className="border-b-2 border-slate-900 pb-2 print:pb-1 print:mb-1 flex items-start justify-between">
               <div>
                 <h1 className="text-base sm:text-lg font-black uppercase tracking-tight text-slate-900 leading-tight">
                   JADWAL MATA PELAJARAN INDUK
@@ -1287,13 +1303,13 @@ export const ScenarioPrintModal: React.FC<Props> = ({
                 <h2 className="text-xs sm:text-sm font-bold text-emerald-800 leading-tight mt-0.5">
                   SMP ALKARIM RASYID — PONDOK PESANTREN QUR'AN DAN DAKWAH ALKARIM RASYID INDONESIA
                 </h2>
-                <p className="text-xs font-bold text-slate-800 mt-1 uppercase">
+                <p className="text-xs font-bold text-slate-800 mt-0.5 uppercase">
                   TAHUN AJARAN: {scenario.academicYearName} • SEMESTER: {scenario.semesterName}
                 </p>
               </div>
 
               <div className="text-right">
-                <span className="inline-block text-[10px] font-bold uppercase px-2.5 py-1 rounded bg-slate-900 text-white mb-0.5">
+                <span className="inline-block text-[10px] font-bold uppercase px-2.5 py-0.5 rounded bg-slate-900 text-white mb-0.5">
                   RANCANGAN: {scenario.name}
                 </span>
                 <p className="text-[10px] text-slate-600">
@@ -1304,43 +1320,43 @@ export const ScenarioPrintModal: React.FC<Props> = ({
 
             {/* Master Timetable Table */}
             <div className="overflow-x-auto print-overflow-visible">
-              <table className="w-full text-[11px] border-collapse border border-slate-800 table-auto master-timetable">
+              <table className="w-full border-collapse border border-slate-800 table-fixed master-timetable">
                 <colgroup>
-                  <col style={{ width: "70px" }} />
-                  <col style={{ width: "82px" }} />
-                  <col style={{ width: "36px" }} />
+                  <col style={{ width: "6%" }} />
+                  <col style={{ width: "7.5%" }} />
+                  <col style={{ width: "3.5%" }} />
                   {masterGradeColumns.map((col) => (
                     <col
                       key={col.key}
-                      style={{ width: `${masterGradeColumnWidths[col.key] || 33}%` }}
+                      style={{ width: `${masterGradeColumnWidths[col.key]}%` }}
                     />
                   ))}
                 </colgroup>
                 <thead>
                   <tr className="bg-slate-100 border-b-2 border-slate-900 text-slate-900">
                     <th
-                      className="border border-slate-800 py-2 px-1 text-center font-extrabold uppercase text-[11px] tracking-wider whitespace-nowrap"
-                      style={{ width: "70px", minWidth: "65px", maxWidth: "75px" }}
+                      className="border border-slate-800 py-1.5 px-0.5 print:py-0.5 text-center font-extrabold uppercase text-[10px] sm:text-[10.5px] print:text-[10px] tracking-wider whitespace-nowrap"
+                      style={{ width: "6%" }}
                     >
                       Hari
                     </th>
                     <th
-                      className="border border-slate-800 py-2 px-1 text-center font-extrabold uppercase text-[11px] tracking-wider whitespace-nowrap"
-                      style={{ width: "82px", minWidth: "78px", maxWidth: "88px" }}
+                      className="border border-slate-800 py-1.5 px-0.5 print:py-0.5 text-center font-extrabold uppercase text-[10px] sm:text-[10.5px] print:text-[10px] tracking-wider whitespace-nowrap"
+                      style={{ width: "7.5%" }}
                     >
                       Waktu
                     </th>
                     <th
-                      className="border border-slate-800 py-2 px-0.5 text-center font-extrabold uppercase text-[11px] tracking-wider whitespace-nowrap"
-                      style={{ width: "36px", minWidth: "32px", maxWidth: "40px" }}
+                      className="border border-slate-800 py-1.5 px-0.5 print:py-0.5 text-center font-extrabold uppercase text-[10px] sm:text-[10.5px] print:text-[10px] tracking-wider whitespace-nowrap"
+                      style={{ width: "3.5%" }}
                     >
                       JP
                     </th>
                     {masterGradeColumns.map((col) => (
                       <th
                         key={col.key}
-                        className="border border-slate-800 py-2 px-2 text-center font-extrabold uppercase text-[11px] tracking-wider"
-                        style={{ width: `${masterGradeColumnWidths[col.key] || 33}%` }}
+                        className="border border-slate-800 py-1.5 px-1 print:py-0.5 text-center font-extrabold uppercase text-[10px] sm:text-[10.5px] print:text-[10px] tracking-wider"
+                        style={{ width: `${masterGradeColumnWidths[col.key]}%` }}
                       >
                         {col.label}
                       </th>
@@ -1355,12 +1371,15 @@ export const ScenarioPrintModal: React.FC<Props> = ({
                     if (dayRows.length === 0) {
                       return (
                         <tr key={dayName} className="border-b border-slate-800">
-                          <td className="border border-slate-800 py-2 px-1 text-center font-bold uppercase text-slate-900 bg-slate-100/70 whitespace-nowrap">
+                          <td
+                            className="border border-slate-800 py-1 px-0.5 text-center font-bold uppercase text-slate-900 bg-slate-100/70 whitespace-nowrap text-[9.5px]"
+                            style={{ width: "6%" }}
+                          >
                             {dayName}
                           </td>
                           <td
                             colSpan={2 + masterGradeColumns.length}
-                            className="border border-slate-800 py-2 px-4 text-center text-slate-400 italic text-xs"
+                            className="border border-slate-800 py-1 px-3 text-center text-slate-400 italic text-[10px]"
                           >
                             Tidak ada jadwal untuk hari {dayName}
                           </td>
@@ -1379,29 +1398,30 @@ export const ScenarioPrintModal: React.FC<Props> = ({
                             row.isSharedActivity ? row.sharedStyle.bg : "hover:bg-slate-50/50"
                           }`}
                         >
-                          {/* Column 1: Hari (Vertical Rowspan spanning all rows of the day) */}
-                          {isDayFirstRow && (
-                            <td
-                              rowSpan={dayRows.length}
-                              className="border border-slate-800 bg-slate-100/90 font-black text-center align-middle uppercase tracking-wider text-xs px-1 text-slate-900 select-none whitespace-nowrap"
-                              style={{ width: "70px", minWidth: "65px", maxWidth: "75px" }}
-                            >
-                              {dayName}
-                            </td>
-                          )}
+                          {/* Column 1: Hari (Individual row cell allowing fluid continuous page breaking) */}
+                          <td
+                            className={`border border-slate-800 py-0.5 px-0.5 text-center align-middle uppercase tracking-wider select-none whitespace-nowrap ${
+                              isDayFirstRow
+                                ? "bg-slate-200/90 font-black text-slate-900 text-[10px] sm:text-[10.5px] print:text-[9.5px]"
+                                : "bg-slate-50/70 font-semibold text-slate-500 text-[8.5px] sm:text-[9px] print:text-[8px]"
+                            }`}
+                            style={{ width: "6%" }}
+                          >
+                            {dayName}
+                          </td>
 
                           {/* Column 2: Waktu (Clean dynamic range e.g. 07.00–07.10) */}
                           <td
-                            className="border border-slate-800 py-1 px-1 text-center font-mono text-[10px] sm:text-[10.5px] text-slate-700 whitespace-nowrap"
-                            style={{ width: "82px", minWidth: "78px", maxWidth: "88px" }}
+                            className="border border-slate-800 py-0.5 px-0.5 text-center font-mono text-[9px] sm:text-[9.5px] print:text-[8.5px] text-slate-700 whitespace-nowrap"
+                            style={{ width: "7.5%" }}
                           >
                             {row.timeRange}
                           </td>
 
                           {/* Column 3: JP (Lesson Period number or '-' for shared routines/breaks) */}
                           <td
-                            className="border border-slate-800 py-1 px-0.5 text-center font-bold text-[11px] text-slate-800 whitespace-nowrap"
-                            style={{ width: "36px", minWidth: "32px", maxWidth: "40px" }}
+                            className="border border-slate-800 py-0.5 px-0.5 text-center font-bold text-[10px] sm:text-[10.5px] print:text-[9.5px] text-slate-800 whitespace-nowrap"
+                            style={{ width: "3.5%" }}
                           >
                             {row.jpDisplay}
                           </td>
@@ -1410,7 +1430,7 @@ export const ScenarioPrintModal: React.FC<Props> = ({
                           {row.isSharedActivity ? (
                             <td
                               colSpan={masterGradeColumns.length}
-                              className={`border border-slate-800 py-1.5 px-3 text-center font-bold uppercase tracking-wider text-[11px] ${row.sharedStyle.text}`}
+                              className={`border border-slate-800 py-0.5 px-2 text-center font-bold uppercase tracking-wider text-[9.5px] print:text-[9px] ${row.sharedStyle.text}`}
                             >
                               {row.title}
                             </td>
@@ -1429,22 +1449,22 @@ export const ScenarioPrintModal: React.FC<Props> = ({
                               return (
                                 <td
                                   key={col.key}
-                                  className={`border border-slate-800 p-1.5 text-center align-middle ${
+                                  className={`border border-slate-800 p-0.5 print:p-0.5 text-center align-middle ${
                                     hasMapel ? "bg-white" : "bg-slate-50/30"
                                   }`}
-                                  style={{ width: `${masterGradeColumnWidths[col.key] || 33}%` }}
+                                  style={{ width: `${masterGradeColumnWidths[col.key]}%` }}
                                 >
                                   {hasMapel && slot ? (
-                                    <div className="space-y-0.5">
-                                      <div className="font-bold text-slate-900 text-[11px] leading-tight break-words hyphens-auto">
+                                    <div className="space-y-0.2">
+                                      <div className="font-bold text-slate-900 text-[9.5px] sm:text-[10px] print:text-[9px] leading-tight break-words hyphens-auto">
                                         {slot.subjectName}
                                       </div>
-                                      <div className="text-[9.5px] text-emerald-800 font-medium leading-tight break-words">
+                                      <div className="text-[8px] sm:text-[8.5px] print:text-[7.5px] text-emerald-800 font-medium leading-tight break-words">
                                         {teacherNameDisplay}
                                       </div>
                                     </div>
                                   ) : (
-                                    <span className="text-slate-300 italic text-[11px]">-</span>
+                                    <span className="text-slate-300 italic text-[9.5px]">-</span>
                                   )}
                                 </td>
                               );
@@ -1459,20 +1479,20 @@ export const ScenarioPrintModal: React.FC<Props> = ({
             </div>
 
             {/* Single Master Signature Block at bottom of timetable */}
-            <div className="mt-8 pt-4 border-t border-slate-300 grid grid-cols-3 gap-6 text-center text-xs print-avoid-break">
+            <div className="mt-4 print:mt-2.5 pt-3 print:pt-1.5 border-t border-slate-300 grid grid-cols-3 gap-4 print:gap-2 text-center text-[11px] print:text-[9.5px] print-avoid-break">
               <div>
                 <p className="font-semibold text-slate-700">Wakakur / Tim Kurikulum,</p>
-                <div className="h-16" />
+                <div className="h-10 print:h-7" />
                 <p className="font-bold underline text-slate-900">{scenario.createdByName}</p>
               </div>
               <div>
                 <p className="font-semibold text-slate-700">Mengetahui, Kepala Sekolah</p>
-                <div className="h-16" />
+                <div className="h-10 print:h-7" />
                 <p className="font-bold underline text-slate-900">Ustadz Kepala Sekolah, M.Pd.</p>
               </div>
               <div>
                 <p className="font-semibold text-slate-700">Pimpinan Pondok Pesantren</p>
-                <div className="h-16" />
+                <div className="h-10 print:h-7" />
                 <p className="font-bold underline text-slate-900">Mudir / Pengasuh Pondok</p>
               </div>
             </div>

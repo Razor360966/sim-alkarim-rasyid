@@ -8,7 +8,7 @@ import {
   serverTimestamp,
   addDoc
 } from "firebase/firestore";
-import { db, handleFirestoreError, OperationType } from "../firebase/config";
+import { db, auth, handleFirestoreError, OperationType } from "../firebase/config";
 import { SchoolSettings, TeachingAttendanceSettings, JournalTimelinessRules } from "../types";
 import { getDefaultDailyStructures } from "../utils/scheduleCalculator";
 
@@ -124,6 +124,9 @@ export interface SettingsHistoryItem {
 export const schoolSettingsService = {
   // Get settings document or initialize with defaults if not found
   async getSettings(): Promise<SchoolSettings> {
+    if (!auth?.currentUser) {
+      return { ...DEFAULT_SETTINGS };
+    }
     try {
       const docRef = doc(db, COLLECTION_NAME, DOCUMENT_ID);
       const docSnap = await getDoc(docRef);
@@ -192,22 +195,7 @@ export const schoolSettingsService = {
           updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate().toISOString() : data.updatedAt
         } as SchoolSettings;
       } else {
-        // Document does not exist, let's create and seed it
-        console.log("School Settings not found");
-        console.log("Creating default settings...");
-        
-        const newSettings = {
-          ...DEFAULT_SETTINGS,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          createdBy: "system"
-        };
-        
-        await setDoc(docRef, newSettings);
-        
-        console.log("School Settings created");
-        console.log("Reload success");
-        
+        // Document does not exist yet: return safe defaults without mutating Firestore during a read
         return {
           ...DEFAULT_SETTINGS,
           createdAt: new Date().toISOString(),

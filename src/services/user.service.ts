@@ -14,11 +14,33 @@ import {
 } from "firebase/firestore";
 import { initializeApp, getApp, getApps } from "firebase/app";
 import { getAuth, createUserWithEmailAndPassword } from "firebase/auth";
-import { db, handleFirestoreError, OperationType, auth } from "../firebase/config";
+import { db, handleFirestoreError, OperationType, auth, firebaseConfig } from "../firebase/config";
 import { UserSystem } from "../types";
-import firebaseConfigJson from "../../firebase-applet-config.json";
 
 const COLLECTION_NAME = "users";
+const IP_FETCH_TIMEOUT_MS = 2500;
+const LOGIN_AUDIT_COOLDOWN_MS = 60_000;
+const recentLoginAuditMap = new Map<string, number>();
+
+export function resetLoginAuditCooldownForTests(): void {
+  recentLoginAuditMap.clear();
+}
+
+function shouldDispatchLoginAudit(uid: string): boolean {
+  const now = Date.now();
+  const lastRun = recentLoginAuditMap.get(uid);
+  if (lastRun !== undefined && now - lastRun < LOGIN_AUDIT_COOLDOWN_MS) {
+    return false;
+  }
+  recentLoginAuditMap.set(uid, now);
+  return true;
+}
+
+export function runBestEffort(taskPromise: Promise<unknown>, label: string): void {
+  Promise.resolve(taskPromise).catch((err) => {
+    console.warn(`[BestEffort] ${label}:`, err);
+  });
+}
 
 export const ROLE_PRIORITIES = [
   "ketua yayasan",
@@ -33,18 +55,81 @@ export const ROLE_PRIORITIES = [
   "admin"
 ];
 
+const TEACHER_ROLE_ALIAS_SET = new Set([
+  "guru",
+  "guru mapel",
+  "guru_mapel",
+  "guru pondok",
+  "guru_pondok",
+  "guru kepesantrenan",
+  "guru_kepesantrenan",
+  "guru tahfidz",
+  "guru_tahfidz",
+  "wali kelas",
+  "wali_kelas",
+  "walikelas"
+]);
+
+const ROLE_PRIORITY_ALIASES: Record<string, string[]> = {
+  "ketua yayasan": ["ketua yayasan", "ketua_yayasan", "yayasan"],
+  "kepala sekolah": ["kepala sekolah", "kepala_sekolah"],
+  "wakil kepala sekolah": [
+    "wakil kepala sekolah",
+    "wakil_kepala_sekolah",
+    "wakakur",
+    "waka kurikulum",
+    "waka_kurikulum",
+    "wakakurikulum",
+    "kurikulum"
+  ],
+  "wakasis": ["wakasis", "wakasarpras"],
+  "guru": Array.from(TEACHER_ROLE_ALIAS_SET),
+  "guru halaqoh": ["guru halaqoh", "guru_halaqoh"],
+  "musrif": ["musrif", "musyrif"],
+  "tata usaha": ["tata usaha", "tata_usaha"],
+  "operator": ["operator"],
+  "admin": ["admin"]
+};
+
 export function getPrimaryRole(roles: string[]): string {
-  if (!roles || roles.length === 0) return "operator";
-  for (const r of ROLE_PRIORITIES) {
-    if (roles.includes(r)) {
-      return r;
+  const cleanRoles = Array.isArray(roles)
+    ? roles.filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+    : [];
+  if (cleanRoles.length === 0) return "operator";
+
+  const normalizedMap = cleanRoles.map((raw) => ({
+    raw,
+    norm: raw.toLowerCase().trim()
+  }));
+
+  for (const priority of ROLE_PRIORITIES) {
+    const exactMatch = normalizedMap.find((entry) => entry.norm === priority);
+    if (exactMatch) {
+      return exactMatch.norm;
+    }
+    const aliases = ROLE_PRIORITY_ALIASES[priority] || [];
+    const aliasMatch = normalizedMap.find((entry) => aliases.includes(entry.norm));
+    if (aliasMatch) {
+      return aliasMatch.norm;
     }
   }
-  return roles[0]; // fallback
+  return normalizedMap[0].norm; // fallback
+}
+
+/**
+ * Mirrors firestore.rules `isUserDocActive()`:
+ * - Rejects deleted docs (`isDeleted === true`)
+ * - Allows `"Aktif"`, `"aktif"`, and legacy accounts with omitted (`undefined`) status
+ * - Rejects `""`, `null`, `"Nonaktif"`, `"Menunggu Aktivasi"`, `"Ditangguhkan"`, etc.
+ */
+export function isUserStatusActive(user?: { status?: unknown; isDeleted?: boolean } | null): boolean {
+  if (!user || user.isDeleted === true) return false;
+  if (user.status === undefined) return true;
+  return user.status === "Aktif" || user.status === "aktif";
 }
 
 export function getBrowserAndOS() {
-  const ua = navigator.userAgent;
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
   let browser = "Unknown Browser";
   let os = "Unknown OS";
 
@@ -102,11 +187,14 @@ export const userService = {
       querySnapshot.forEach((doc) => {
         const data = doc.data();
         if (data.isDeleted !== true) {
-          const roles = data.roles || (data.role ? [data.role] : ["operator"]);
+          const rawRoles = Array.isArray(data.roles)
+            ? data.roles.filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+            : [];
+          const roles = rawRoles.length > 0 ? rawRoles : (data.role ? [String(data.role)] : ["operator"]);
           items.push({
+            ...data,
             id: doc.id,
             userId: doc.id,
-            ...data,
             roles,
             role: getPrimaryRole(roles),
             createdAt: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : data.createdAt,
@@ -139,11 +227,14 @@ export const userService = {
       const docSnap = await getDoc(docRef);
       if (docSnap.exists() && docSnap.data().isDeleted !== true) {
         const data = docSnap.data();
-        const roles = data.roles || (data.role ? [data.role] : ["operator"]);
+        const rawRoles = Array.isArray(data.roles)
+          ? data.roles.filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+          : [];
+        const roles = rawRoles.length > 0 ? rawRoles : (data.role ? [String(data.role)] : ["guru"]);
         return {
+          ...data,
           id: docSnap.id,
           userId: docSnap.id,
-          ...data,
           roles,
           role: getPrimaryRole(roles),
           createdAt: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : data.createdAt,
@@ -153,33 +244,6 @@ export const userService = {
       }
       return null;
     } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error);
-      const isOffline = isOfflineCheck(errMsg);
-      if (isOffline) {
-        console.warn("Firestore is offline. Returning fallback user if requested UID matches current authenticated user.");
-        if (auth?.currentUser && auth.currentUser.uid === uid) {
-          const email = auth.currentUser.email || "";
-          return {
-            id: uid,
-            userId: uid,
-            teacherId: null,
-            name: auth.currentUser.displayName || email.split("@")[0] || "User",
-            email,
-            role: email === "razor6155@gmail.com" ? "admin" : "operator",
-            roles: [email === "razor6155@gmail.com" ? "admin" : "operator"],
-            status: "Aktif",
-            permissions: [],
-            lastLogin: new Date().toISOString(),
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            createdBy: "system",
-            isDeleted: false,
-            deletedAt: null,
-            deletedBy: null
-          } as UserSystem;
-        }
-        return null;
-      }
       return handleFirestoreError(error, OperationType.GET, `${COLLECTION_NAME}/${uid}`);
     }
   },
@@ -230,7 +294,7 @@ export const userService = {
       return null;
     } catch (error) {
       console.error("Error finding teacher by email:", error);
-      return null;
+      throw error;
     }
   },
 
@@ -247,52 +311,80 @@ export const userService = {
       return null;
     } catch (error) {
       console.error("Error resolving username to email:", error);
-      return null;
+      throw error;
     }
   },
 
   // Sync or Create user on login
-  async syncUserOnLogin(firebaseUser: any): Promise<UserSystem> {
+  async syncUserOnLogin(
+    firebaseUser: any,
+    _deps?: {
+      getUser?: (uid: string) => Promise<UserSystem | null>;
+      findTeacherByEmail?: (email: string) => Promise<{ id: string; name: string } | null>;
+      updateLastLogin?: (uid: string) => Promise<unknown>;
+      createUserDoc?: (uid: string, payload: Record<string, any>) => Promise<unknown>;
+      logLogin?: (userId: string, email: string, name: string, status: "Sukses" | "Gagal", reason?: string) => Promise<void>;
+      logRegisterActivity?: (uid: string, name: string, email: string, defaultRole: string) => Promise<unknown>;
+    }
+  ): Promise<UserSystem | null> {
+    if (!firebaseUser || !firebaseUser.uid) {
+      throw new Error("Identitas Firebase Auth tidak valid.");
+    }
     const uid = firebaseUser.uid;
     const email = firebaseUser.email || "";
+    const isSuperAdminEmail = email.toLowerCase().trim() === "razor6155@gmail.com";
     const name = firebaseUser.displayName || email.split("@")[0] || "User";
 
     try {
-      let existingUser = await this.getUser(uid);
+      const existingUser = _deps?.getUser
+        ? await _deps.getUser(uid)
+        : await this.getUser(uid);
 
       if (existingUser) {
-        const roles = existingUser.roles || [existingUser.role || "operator"];
+        const rawRoles = Array.isArray(existingUser.roles)
+          ? existingUser.roles.filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+          : [];
+        const roles = rawRoles.length > 0 ? rawRoles : [existingUser.role || "guru"];
         const primaryRole = getPrimaryRole(roles);
 
-        // Update last login
-        const docRef = doc(db, COLLECTION_NAME, uid);
-        await updateDoc(docRef, {
-          lastLogin: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          roles,
-          role: primaryRole
-        });
-        
-        // Log successful login
-        await this.logLogin(uid, email, existingUser.name || name, "Sukses");
-
-        existingUser.lastLogin = new Date().toISOString();
         existingUser.roles = roles;
         existingUser.role = primaryRole;
+
+        const isGuruWithoutTeacher =
+          roles.some((r) => (r || "").toLowerCase().trim() === "guru") && !existingUser.teacherId;
+        if (isUserStatusActive(existingUser) && !isGuruWithoutTeacher && shouldDispatchLoginAudit(uid)) {
+          // Non-essential audit/metadata writes run best-effort in background without blocking auth bootstrap
+          const updatePromise = _deps?.updateLastLogin
+            ? _deps.updateLastLogin(uid)
+            : updateDoc(doc(db, COLLECTION_NAME, uid), {
+                lastLogin: serverTimestamp(),
+                updatedAt: serverTimestamp()
+              });
+          runBestEffort(updatePromise, "Non-fatal error updating lastLogin on login sync");
+
+          const loginLogPromise = _deps?.logLogin
+            ? _deps.logLogin(uid, email, existingUser.name || name, "Sukses")
+            : this.logLogin(uid, email, existingUser.name || name, "Sukses");
+          runBestEffort(loginLogPromise, "Non-fatal error logging login history");
+          existingUser.lastLogin = new Date().toISOString();
+        }
+
         return existingUser;
       }
 
-      // If does not exist, let's create a new user profile record
-      const matchedTeacher = await this.findTeacherByEmail(email);
+      // Only reach here when getUser(uid) succeeded and confirmed no user doc exists in Firestore.
+      // Never auto-create an unlinked default "guru" profile for unmatched accounts.
+      const matchedTeacher = isSuperAdminEmail
+        ? null
+        : _deps?.findTeacherByEmail
+          ? await _deps.findTeacherByEmail(email)
+          : await this.findTeacherByEmail(email);
 
-      // Determine default role
-      let defaultRole = "operator";
-      if (email === "razor6155@gmail.com") {
-        defaultRole = "admin";
-      } else if (matchedTeacher) {
-        defaultRole = "guru";
+      if (!isSuperAdminEmail && !matchedTeacher) {
+        return null;
       }
 
+      const defaultRole = isSuperAdminEmail ? "admin" : "guru";
       const defaultRoles = [defaultRole];
 
       const newUserData: Omit<UserSystem, "id"> = {
@@ -314,25 +406,36 @@ export const userService = {
         deletedBy: null
       };
 
-      const docRef = doc(db, COLLECTION_NAME, uid);
-      await setDoc(docRef, {
-        ...newUserData,
-        lastLogin: serverTimestamp(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      });
+      if (_deps?.createUserDoc) {
+        await _deps.createUserDoc(uid, newUserData);
+      } else {
+        const docRef = doc(db, COLLECTION_NAME, uid);
+        await setDoc(docRef, {
+          ...newUserData,
+          lastLogin: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      }
 
-      // Write activity log for first login / auto user creation
-      await logActivity(
-        uid,
-        name,
-        "REGISTER_USER",
-        uid,
-        `User ${name} (${email}) login pertama kali. Otomatis dibuat dengan role ${defaultRole}.`
-      );
+      // Non-essential activity and login history writes run best-effort without blocking login bootstrap
+      const registerLogPromise = _deps?.logRegisterActivity
+        ? _deps.logRegisterActivity(uid, name, email, defaultRole)
+        : logActivity(
+            uid,
+            name,
+            "REGISTER_USER",
+            uid,
+            `User ${name} (${email}) login pertama kali. Otomatis dibuat dengan role ${defaultRole}.`
+          );
+      runBestEffort(registerLogPromise, "Non-fatal error writing REGISTER_USER activity log");
 
-      // Log login success
-      await this.logLogin(uid, email, name, "Sukses");
+      if (shouldDispatchLoginAudit(uid)) {
+        const loginLogPromise = _deps?.logLogin
+          ? _deps.logLogin(uid, email, name, "Sukses")
+          : this.logLogin(uid, email, name, "Sukses");
+        runBestEffort(loginLogPromise, "Non-fatal error logging initial login history");
+      }
 
       return {
         id: uid,
@@ -341,31 +444,13 @@ export const userService = {
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
       const isOffline = isOfflineCheck(errMsg);
-      
+
       if (isOffline) {
-        console.warn("Failed to sync user on login (offline):", error);
+        console.warn("Failed to verify/sync user profile on login (offline/network):", error);
       } else {
-        console.error("Failed to sync user on login:", error);
+        console.error("Failed to verify/sync user profile on login:", error);
       }
-      // Fallback in memory user to prevent login crash
-      return {
-        id: uid,
-        userId: uid,
-        teacherId: null,
-        name,
-        email,
-        role: email === "razor6155@gmail.com" ? "admin" : "operator",
-        roles: [email === "razor6155@gmail.com" ? "admin" : "operator"],
-        status: "Aktif",
-        permissions: [],
-        lastLogin: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        createdBy: "system",
-        isDeleted: false,
-        deletedAt: null,
-        deletedBy: null
-      } as UserSystem;
+      throw error;
     }
   },
 
@@ -540,7 +625,7 @@ export const userService = {
       let secondaryApp;
       const appName = `SecondaryCreate_${Date.now()}`;
       try {
-        secondaryApp = initializeApp(firebaseConfigJson, appName);
+        secondaryApp = initializeApp(firebaseConfig, appName);
       } catch (e) {
         secondaryApp = getApp(appName);
       }
@@ -729,23 +814,48 @@ export const userService = {
   },
 
   // Log Login details to login_history
-  async logLogin(userId: string, email: string, name: string, status: "Sukses" | "Gagal", reason?: string) {
+  async logLogin(
+    userId: string,
+    email: string,
+    name: string,
+    status: "Sukses" | "Gagal",
+    reason?: string,
+    _deps?: {
+      fetchFn?: typeof fetch;
+      ipTimeoutMs?: number;
+      writeHistoryDoc?: (payload: Record<string, any>) => Promise<unknown>;
+    }
+  ) {
     try {
       let ip = "127.0.0.1";
+      const fetchFn = _deps?.fetchFn || fetch;
+      const ipTimeoutMs = _deps?.ipTimeoutMs ?? IP_FETCH_TIMEOUT_MS;
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timeoutId = controller
+        ? setTimeout(() => {
+            controller.abort();
+          }, ipTimeoutMs)
+        : null;
+
       try {
-        const res = await fetch("https://api.ipify.org?format=json");
+        const res = await fetchFn(
+          "https://api.ipify.org?format=json",
+          controller ? { signal: controller.signal } : undefined
+        );
         if (res.ok) {
           const data = await res.json();
           ip = data.ip || ip;
         }
       } catch (err) {
-        console.warn("Could not retrieve client IP:", err);
+        console.warn("Could not retrieve client IP (fallback to 127.0.0.1):", err);
+      } finally {
+        if (timeoutId !== null) {
+          clearTimeout(timeoutId);
+        }
       }
 
       const { browser, os } = getBrowserAndOS();
-
-      const historyRef = collection(db, "login_history");
-      await addDoc(historyRef, {
+      const payload = {
         userId,
         email,
         name,
@@ -755,7 +865,14 @@ export const userService = {
         status,
         reason: reason || "",
         timestamp: serverTimestamp()
-      });
+      };
+
+      if (_deps?.writeHistoryDoc) {
+        await _deps.writeHistoryDoc(payload);
+      } else {
+        const historyRef = collection(db, "login_history");
+        await addDoc(historyRef, payload);
+      }
     } catch (err) {
       console.error("Failed to log login:", err);
     }

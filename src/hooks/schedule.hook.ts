@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { scheduleService } from "../services/schedule.service";
 import { useAuth } from "../contexts/AuthContext";
+import { auth } from "../firebase/config";
 import { useToast } from "../contexts/ToastContext";
 import { Schedule } from "../types";
 
@@ -16,7 +17,7 @@ export function useSchedules(academicYearId?: string, semesterId?: string) {
   const { data: schedules = [], isLoading, refetch } = useQuery({
     queryKey: ["schedules", academicYearId, semesterId],
     queryFn: () => scheduleService.getSchedules(academicYearId, semesterId),
-    enabled: !!academicYearId && !!semesterId
+    enabled: !!currentUser?.uid && !!auth?.currentUser && !!academicYearId && !!semesterId
   });
 
   // Mutation to preview schedules (run scheduling engine in memory)

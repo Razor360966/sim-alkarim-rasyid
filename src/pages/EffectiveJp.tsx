@@ -17,6 +17,7 @@ import {
   JpAdjustment
 } from "../types";
 import { useAuth } from "../contexts/AuthContext";
+import { auth } from "../firebase/config";
 import { useToast } from "../contexts/ToastContext";
 import { 
   Calendar, 
@@ -118,8 +119,9 @@ export const EffectiveJp: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!user?.uid || !auth?.currentUser) return;
     loadMasterData();
-  }, []);
+  }, [user?.uid]);
 
   const currentSemester = semesters.find(s => s.id === selectedSemesterId);
 

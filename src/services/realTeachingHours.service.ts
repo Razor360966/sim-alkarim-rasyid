@@ -10,7 +10,7 @@ import {
   where, 
   serverTimestamp 
 } from "firebase/firestore";
-import { db, handleFirestoreError, OperationType } from "../firebase/config";
+import { db, auth, handleFirestoreError, OperationType } from "../firebase/config";
 import { 
   JpAdjustment, 
   TeachingDateDetail, 
@@ -136,6 +136,17 @@ export const realTeachingHoursService = {
     academicYearId: string,
     semesterId: string
   ): Promise<RealTeachingHoursSummary> {
+    if (!auth?.currentUser) {
+      return {
+        academicYearId,
+        semesterId,
+        totalPlannedJp: 0,
+        totalLostJp: 0,
+        totalEffectiveJp: 0,
+        totalExecutedJp: 0,
+        bySubjectClass: []
+      };
+    }
     try {
       // 1. Fetch dependencies
       const [

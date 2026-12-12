@@ -47,7 +47,7 @@ import {
   Repeat
 } from "lucide-react";
 
-export type PeriodPreset = "today" | "yesterday" | "7days" | "this_month" | "last_month" | "semester" | "custom";
+export type PeriodPreset = "today" | "yesterday" | "weekly" | "7days" | "this_month" | "last_month" | "semester" | "custom";
 
 export const HeadmasterSimplifiedDashboard: React.FC = () => {
   const navigate = useNavigate();
@@ -110,6 +110,26 @@ export const HeadmasterSimplifiedDashboard: React.FC = () => {
         endDate: yesterdayStr,
         label: `Kemarin (${yesterdayStr})`,
         isSingleDate: true
+      };
+    }
+    if (periodPreset === "weekly") {
+      const now = new Date();
+      const day = now.getDay();
+      const diffToSat = (day + 1) % 7;
+      const satObj = new Date(now);
+      satObj.setDate(now.getDate() - diffToSat);
+      const thuObj = new Date(satObj);
+      thuObj.setDate(satObj.getDate() + 5);
+
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const satStr = `${satObj.getFullYear()}-${pad(satObj.getMonth() + 1)}-${pad(satObj.getDate())}`;
+      const thuStr = `${thuObj.getFullYear()}-${pad(thuObj.getMonth() + 1)}-${pad(thuObj.getDate())}`;
+
+      return {
+        startDate: satStr,
+        endDate: thuStr,
+        label: `Pekan Ini: Sabtu–Kamis (${satStr} s/d ${thuStr})`,
+        isSingleDate: false
       };
     }
     if (periodPreset === "7days") {
@@ -799,6 +819,7 @@ export const HeadmasterSimplifiedDashboard: React.FC = () => {
               [
                 { id: "today", label: "Hari Ini" },
                 { id: "yesterday", label: "Kemarin" },
+                { id: "weekly", label: "Pekan Ini (Sabtu–Kamis)" },
                 { id: "7days", label: "7 Hari" },
                 { id: "this_month", label: "Bulan Ini" },
                 { id: "last_month", label: "Bulan Lalu" },

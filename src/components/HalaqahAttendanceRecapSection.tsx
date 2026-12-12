@@ -64,6 +64,26 @@ export const HalaqahAttendanceRecapSection: React.FC<Props> = ({
     ))
   );
 
+  const isKepalaSekolah = user && (
+    user.role === "kepala sekolah" ||
+    user.role === "pimpinan" ||
+    user.role === "ketua yayasan" ||
+    (user.roles && (
+      user.roles.includes("kepala sekolah") || 
+      user.roles.includes("pimpinan") || 
+      user.roles.includes("ketua yayasan")
+    ))
+  );
+
+  const isWakakur = user && (
+    user.role === "wakil kepala sekolah" ||
+    user.role === "wakakur" ||
+    (user.roles && (
+      user.roles.includes("wakil kepala sekolah") || 
+      user.roles.includes("wakakur")
+    ))
+  );
+
   // Default Date Range: 1st of current month to today
   const todayStr = getTodayDateStr();
   const defaultStartDate = useMemo(() => {
@@ -90,15 +110,30 @@ export const HalaqahAttendanceRecapSection: React.FC<Props> = ({
   const setRangeWeekly = () => {
     const now = new Date();
     const day = now.getDay();
-    const diffToMon = now.getDate() - (day === 0 ? 6 : day - 1);
-    const monday = new Date(now.getFullYear(), now.getMonth(), diffToMon);
-    const saturday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 5);
+    // Untuk Wakakur dan Kepala Sekolah (atau akun pimpinan/admin): Periode mingguan adalah Sabtu–Kamis
+    if (isWakakur || isKepalaSekolah || isWakakurOrAdmin) {
+      const diffToSat = (day + 1) % 7;
+      const satObj = new Date(now);
+      satObj.setDate(now.getDate() - diffToSat);
+      const thuObj = new Date(satObj);
+      thuObj.setDate(satObj.getDate() + 5);
 
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const mStr = `${monday.getFullYear()}-${pad(monday.getMonth() + 1)}-${pad(monday.getDate())}`;
-    const sStr = `${saturday.getFullYear()}-${pad(saturday.getMonth() + 1)}-${pad(saturday.getDate())}`;
-    setStartDate(mStr);
-    setEndDate(sStr);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const satStr = `${satObj.getFullYear()}-${pad(satObj.getMonth() + 1)}-${pad(satObj.getDate())}`;
+      const thuStr = `${thuObj.getFullYear()}-${pad(thuObj.getMonth() + 1)}-${pad(thuObj.getDate())}`;
+      setStartDate(satStr);
+      setEndDate(thuStr);
+    } else {
+      const diffToMon = now.getDate() - (day === 0 ? 6 : day - 1);
+      const monday = new Date(now.getFullYear(), now.getMonth(), diffToMon);
+      const saturday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 5);
+
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const mStr = `${monday.getFullYear()}-${pad(monday.getMonth() + 1)}-${pad(monday.getDate())}`;
+      const sStr = `${saturday.getFullYear()}-${pad(saturday.getMonth() + 1)}-${pad(saturday.getDate())}`;
+      setStartDate(mStr);
+      setEndDate(sStr);
+    }
   };
 
   const setRangeMonthly = () => {
@@ -479,9 +514,10 @@ export const HalaqahAttendanceRecapSection: React.FC<Props> = ({
           </span>
           <button
             onClick={setRangeWeekly}
-            className="px-2.5 py-1 text-xs font-semibold bg-slate-100 dark:bg-zinc-800 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/40 text-slate-700 dark:text-zinc-300 rounded-lg transition-all cursor-pointer"
+            className="px-2.5 py-1 text-xs font-semibold bg-slate-100 dark:bg-zinc-800 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/40 text-slate-700 dark:text-zinc-300 rounded-lg transition-all cursor-pointer flex items-center gap-1.5"
           >
-            Pekan Ini (Mingguan)
+            <Calendar className="w-3.5 h-3.5" />
+            <span>{(isWakakur || isKepalaSekolah || isWakakurOrAdmin) ? "Pekan Ini (Sabtu–Kamis)" : "Pekan Ini (Mingguan)"}</span>
           </button>
           <button
             onClick={setRangeMonthly}

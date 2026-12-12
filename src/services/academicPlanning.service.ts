@@ -12,7 +12,7 @@ import {
   serverTimestamp,
   writeBatch
 } from "firebase/firestore";
-import { db, handleFirestoreError, OperationType } from "../firebase/config";
+import { db, auth, handleFirestoreError, OperationType } from "../firebase/config";
 import { 
   AcademicReference, 
   AcademicEvent, 
@@ -187,6 +187,7 @@ export const academicPlanningService = {
 
   // --- ACADEMIC CALENDAR EVENTS ---
   async migrateOldFormatDocuments(): Promise<void> {
+    if (!auth?.currentUser) return;
     try {
       const q = query(collection(db, CALENDAR_COLLECTION));
       const snap = await getDocs(q);
@@ -253,9 +254,8 @@ export const academicPlanningService = {
   },
 
   async getCalendarDays(academicYearId?: string, semesterId?: string): Promise<AcademicCalendarDay[]> {
+    if (!auth?.currentUser) return [];
     try {
-      // Clean and migrate old-format documents on load
-      await this.migrateOldFormatDocuments();
 
       let targetSemester: any = null;
       if (semesterId) {
@@ -497,9 +497,8 @@ export const academicPlanningService = {
   },
 
   async getCalendarEvents(academicYearId?: string, semesterId?: string): Promise<AcademicEvent[]> {
+    if (!auth?.currentUser) return [];
     try {
-      // Clean and migrate old-format documents on load
-      await this.migrateOldFormatDocuments();
 
       let q = query(collection(db, CALENDAR_COLLECTION));
       if (academicYearId) {

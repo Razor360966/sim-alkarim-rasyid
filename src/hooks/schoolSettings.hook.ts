@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { schoolSettingsService } from "../services/schoolSettings.service";
 import { useAuth } from "../contexts/AuthContext";
+import { auth } from "../firebase/config";
 import { useToast } from "../contexts/ToastContext";
 import { SchoolSettings } from "../types";
 
@@ -15,7 +16,8 @@ export function useSchoolSettings() {
   // Fetch school settings
   const { data: settings, isLoading, refetch } = useQuery({
     queryKey: ["schoolSettings"],
-    queryFn: () => schoolSettingsService.getSettings()
+    queryFn: () => schoolSettingsService.getSettings(),
+    enabled: !!currentUser?.uid && !!auth?.currentUser
   });
 
   // Mutation to update school settings

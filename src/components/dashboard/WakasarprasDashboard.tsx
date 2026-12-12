@@ -637,7 +637,7 @@ export const WakasarprasDashboard: React.FC = () => {
               </div>
 
               <div className="space-y-1.5">
-                <label className="font-bold text-slate-500">Nama Pelapor (Ustadz / Musrif)</label>
+                <label className="font-bold text-slate-500">Nama Pelapor (Ustadz / Guru Halaqoh)</label>
                 <input
                   type="text"
                   value={maintReporter}
