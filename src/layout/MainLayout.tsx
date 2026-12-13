@@ -12,6 +12,7 @@ import { APP_CONFIG } from "../config/appVersion";
 import OfflineBanner from "../components/OfflineBanner";
 import PwaUpdateBanner from "../components/PwaUpdateBanner";
 import { useHomeroomAssignment } from "../hooks/useHomeroomAssignment";
+import { useTeacherInputAccess } from "../hooks/useTeacherInputAccess";
 import { resolveAllowedSidebarMenuItems } from "../utils/raporAccess";
 import { 
   LayoutDashboard, 
@@ -57,6 +58,7 @@ export const MainLayout: React.FC = () => {
   const { toast } = useToast();
   const { identity } = useSchoolIdentity();
   const { isHomeroomTeacher } = useHomeroomAssignment();
+  const { hasActiveTeachingAssignment } = useTeacherInputAccess();
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarImgError, setSidebarImgError] = useState(false);
@@ -264,6 +266,7 @@ export const MainLayout: React.FC = () => {
     user,
     activeRole,
     isHomeroomTeacher,
+    hasActiveTeachingAssignment,
     isAssignedPetugas,
     kepalaSekolahMenuItems: [
       { name: "Dashboard Eksekutif", path: "/", icon: LayoutDashboard, roles: ["kepala sekolah"] },

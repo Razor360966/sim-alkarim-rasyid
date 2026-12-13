@@ -3906,6 +3906,12 @@ export const teacherTeachingAttendanceService = {
       } catch (authErr: any) {
         try { await signOut(secondaryAuth); } catch (e) {}
         console.warn("[AssistedCheckIn] Auth failed for:", targetEmail, authErr?.code);
+        if (authErr?.code === "auth/operation-not-allowed") {
+          return {
+            success: false,
+            message: "Metode login Email/Password belum diaktifkan di Firebase Console proyek ini."
+          };
+        }
         if (authErr?.code === "auth/wrong-password" || authErr?.code === "auth/invalid-credential") {
           return { success: false, message: "Kata sandi yang Anda masukkan salah." };
         }

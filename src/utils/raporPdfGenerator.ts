@@ -7,6 +7,7 @@ import {
 } from "../components/ERaporPrintable";
 import { buildRaporPdfFilename, RaporPrintScope, RaporType } from "./raporPrintScopeHelper";
 import { resolveExtracurricularDisplayGrade } from "./extracurricularHelper";
+import { formatReportPlaceAndDate } from "./raporPrintConfigHelper";
 
 export interface RaporPdfStudentFailure {
   studentId: string;
@@ -562,7 +563,7 @@ async function renderStudentSheetToPdf(
     doc.setFontSize(8.2);
     doc.text("Mengetahui,", c1, y, { align: "center" });
     doc.text(
-      model.printDate ? `Solok, ${normalizePdfText(model.printDate)}` : "Solok,",
+      normalizePdfText(formatReportPlaceAndDate(model.reportPlace, model.printDate)),
       c2,
       y,
       { align: "center" }
@@ -803,8 +804,13 @@ async function renderStudentSheetToPdf(
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.2);
   if (hasPondokDate) {
-    doc.text(`Solok, ${normalizePdfText(model.printDate)}`, c3, y, { align: "center" });
-    y += 4.2;
+    const pondokPlaceDate = normalizePdfText(
+      formatReportPlaceAndDate(model.reportPlace, model.printDate)
+    );
+    if (pondokPlaceDate) {
+      doc.text(pondokPlaceDate, c3, y, { align: "center" });
+      y += 4.2;
+    }
   }
   doc.text("Mengetahui,", c1, y, { align: "center" });
   doc.text("Mengetahui,", c2, y, { align: "center" });

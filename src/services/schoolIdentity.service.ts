@@ -25,13 +25,25 @@ export const schoolIdentityService = {
 
   async updateIdentity(identityData: Partial<AppConfig>, userName?: string): Promise<AppConfig> {
     const docRef = doc(db, COLLECTION_NAME, DOCUMENT_ID);
-    const updated = {
+    const snap = await getDoc(docRef);
+    const existingData = snap.exists() ? (snap.data() as Partial<AppConfig>) : {};
+    const payloadToWrite = snap.exists()
+      ? {
+          ...identityData,
+          updatedAt: serverTimestamp(),
+          updatedBy: userName || "Admin"
+        }
+      : {
+          ...APP_CONFIG,
+          ...identityData,
+          updatedAt: serverTimestamp(),
+          updatedBy: userName || "Admin"
+        };
+    await setDoc(docRef, payloadToWrite, { merge: true });
+    return {
       ...APP_CONFIG,
-      ...identityData,
-      updatedAt: serverTimestamp(),
-      updatedBy: userName || "Admin"
-    };
-    await setDoc(docRef, updated, { merge: true });
-    return updated as AppConfig;
+      ...existingData,
+      ...identityData
+    } as AppConfig;
   }
 };

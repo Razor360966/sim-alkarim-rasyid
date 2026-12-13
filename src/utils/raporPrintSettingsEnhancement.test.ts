@@ -18,9 +18,11 @@ import { buildRaporPdfDocument } from "./raporPdfGenerator";
 import {
   formatIndonesianReportDate,
   formatRaporNipNiy,
+  formatReportPlaceAndDate,
   MAX_RAPOR_SIGNATURE_FILE_BYTES,
   resolveHomeroomSignatoryForClass,
   resolveReportDateString,
+  resolveReportPlaceName,
   validateSignatureImageFile
 } from "./raporPrintConfigHelper";
 
@@ -229,7 +231,11 @@ test("2. Tanggal Rapor Umum & Pondok tampil sesuai jenis rapor di HTML & PDF dan
     className: "VII A",
     gradeLevel: "VII",
     homeroomTeacherName: "Ustadzah Aisyah",
-    printConfig: cfg
+    printConfig: cfg,
+    identity: {
+      ...BASE_IDENTITY,
+      regency: "Kabupaten Pesawaran"
+    }
   });
 
   const htmlUmum = renderToStaticMarkup(
@@ -239,9 +245,11 @@ test("2. Tanggal Rapor Umum & Pondok tampil sesuai jenis rapor di HTML & PDF dan
     React.createElement(ERaporReportSheet, { ...payload, reportType: "PONDOK" })
   );
 
-  assert.ok(htmlUmum.includes("Solok, 18 Desember 2026"));
+  assert.ok(htmlUmum.includes("Kabupaten Pesawaran, 18 Desember 2026"));
+  assert.ok(!htmlUmum.includes("Solok, 18 Desember 2026"));
   assert.ok(!htmlUmum.includes("25 Desember 2026"));
-  assert.ok(htmlPondok.includes("Solok, 25 Desember 2026"));
+  assert.ok(htmlPondok.includes("Kabupaten Pesawaran, 25 Desember 2026"));
+  assert.ok(!htmlPondok.includes("Solok, 25 Desember 2026"));
   assert.ok(!htmlPondok.includes("18 Desember 2026"));
 
   const pdfUmum = await buildRaporPdfDocument({
@@ -263,19 +271,26 @@ test("2. Tanggal Rapor Umum & Pondok tampil sesuai jenis rapor di HTML & PDF dan
 
   const umumText = extractReadableTextFromPdf(pdfUmum.arrayBuffer);
   const pondokText = extractReadableTextFromPdf(pdfPondok.arrayBuffer);
-  assert.ok(umumText.includes("Solok, 18 Desember 2026"));
+  assert.ok(umumText.includes("Kabupaten Pesawaran, 18 Desember 2026"));
+  assert.ok(!umumText.includes("Solok, 18 Desember 2026"));
   assert.ok(!umumText.includes("25 Desember 2026"));
-  assert.ok(pondokText.includes("Solok, 25 Desember 2026"));
+  assert.ok(pondokText.includes("Kabupaten Pesawaran, 25 Desember 2026"));
+  assert.ok(!pondokText.includes("Solok, 25 Desember 2026"));
   assert.ok(!pondokText.includes("18 Desember 2026"));
 
-  // Kosong -> tidak gagal cetak/ekspor
+  // Kosong tanggal & kosong kabupaten -> tidak gagal cetak/ekspor dan tidak memunculkan "Solok,"
   const emptyPayload = makeBasePayload({
     student: makeStudent("10", "Fulan", "cls-7", "VII A"),
     classId: "cls-7",
     className: "VII A",
     gradeLevel: "VII",
     homeroomTeacherName: "Ustadzah Aisyah",
-    printConfig: { ...DEFAULT_RAPOR_SETTINGS, generalReportDate: "", pesantrenReportDate: "" }
+    printConfig: { ...DEFAULT_RAPOR_SETTINGS, generalReportDate: "", pesantrenReportDate: "" },
+    identity: {
+      ...BASE_IDENTITY,
+      address: "Jl. Raya Pesawaran No. 1",
+      regency: ""
+    }
   });
   const htmlEmptyUmum = renderToStaticMarkup(
     React.createElement(ERaporReportSheet, { ...emptyPayload, reportType: "UMUM" })
@@ -283,7 +298,8 @@ test("2. Tanggal Rapor Umum & Pondok tampil sesuai jenis rapor di HTML & PDF dan
   const htmlEmptyPondok = renderToStaticMarkup(
     React.createElement(ERaporReportSheet, { ...emptyPayload, reportType: "PONDOK" })
   );
-  assert.ok(htmlEmptyUmum.includes("Solok,"));
+  assert.ok(!htmlEmptyUmum.includes("Solok"));
+  assert.ok(!htmlEmptyPondok.includes("Solok"));
   assert.ok(!htmlEmptyUmum.includes("undefined"));
   assert.ok(!htmlEmptyUmum.includes("null"));
   assert.ok(!htmlEmptyPondok.includes("undefined"));
@@ -297,7 +313,9 @@ test("2. Tanggal Rapor Umum & Pondok tampil sesuai jenis rapor di HTML & PDF dan
     semester: "Ganjil",
     academicYear: "2026/2027"
   });
-  assert.ok(Buffer.from(pdfEmptyUmum.arrayBuffer).toString("latin1").startsWith("%PDF-"));
+  const pdfEmptyText = extractReadableTextFromPdf(pdfEmptyUmum.arrayBuffer);
+  assert.ok(pdfEmptyText.startsWith("%PDF-"));
+  assert.ok(!pdfEmptyText.includes("Solok"));
 });
 
 test("3. Validasi ukuran & tipe file tanda tangan (PNG/JPG/JPEG <= 2MB)", () => {
@@ -646,4 +664,121 @@ test("7. Keterhubungan komponen UI Pengaturan Cetak Rapor, Pratinjau Modal, dan 
   assert.ok(serviceSource.includes("headmasterNipNiy"));
   assert.ok(serviceSource.includes("homeroomPrintSettings"));
   assert.ok(serviceSource.includes("homeroomTeacherNiy"));
+});
+
+test("8. Integrasi Nama Kabupaten/Kota pada Rapor Umum & Rapor Pondok tanpa teks hardcoded Solok", async () => {
+  // Helper tempat & format tanggal
+  assert.equal(resolveReportPlaceName({ regency: "  Kota Padang  " }), "Kota Padang");
+  assert.equal(resolveReportPlaceName({ regency: "" }), "");
+  assert.equal(resolveReportPlaceName({ regency: "   " }), "");
+  assert.equal(resolveReportPlaceName({ regency: "-" }), "");
+  assert.equal(resolveReportPlaceName({ regency: "undefined" }), "");
+  assert.equal(resolveReportPlaceName(null), "");
+
+  assert.equal(
+    formatReportPlaceAndDate("Kota Padang", "20 Desember 2026"),
+    "Kota Padang, 20 Desember 2026"
+  );
+  assert.equal(formatReportPlaceAndDate("", "20 Desember 2026"), "20 Desember 2026");
+  assert.equal(formatReportPlaceAndDate("Kota Padang", ""), "Kota Padang,");
+  assert.equal(formatReportPlaceAndDate("", ""), "");
+
+  const cfg: ERaporSettingsConfig = {
+    ...DEFAULT_RAPOR_SETTINGS,
+    generalReportDate: "2026-12-19",
+    pesantrenReportDate: "2026-12-23"
+  };
+
+  // Saat Admin mengubah nama kabupaten/kota menjadi "Kota Bukittinggi", HTML & PDF langsung mengikuti
+  const bukittinggiPayload = makeBasePayload({
+    student: makeStudent("50", "Hasan", "cls-7", "VII B"),
+    classId: "cls-7",
+    className: "VII B",
+    gradeLevel: "VII",
+    homeroomTeacherName: "Ustadz Ridwan",
+    printConfig: cfg,
+    identity: {
+      ...BASE_IDENTITY,
+      address: "Jl. Pendidikan No. 8",
+      regency: "Kota Bukittinggi"
+    }
+  });
+
+  const htmlUmum = renderToStaticMarkup(
+    React.createElement(ERaporReportSheet, { ...bukittinggiPayload, reportType: "UMUM" })
+  );
+  const htmlPondok = renderToStaticMarkup(
+    React.createElement(ERaporReportSheet, { ...bukittinggiPayload, reportType: "PONDOK" })
+  );
+  assert.ok(htmlUmum.includes("Kota Bukittinggi, 19 Desember 2026"));
+  assert.ok(!htmlUmum.includes("Solok"));
+  assert.ok(htmlPondok.includes("Kota Bukittinggi, 23 Desember 2026"));
+  assert.ok(!htmlPondok.includes("Solok"));
+
+  const pdfUmum = await buildRaporPdfDocument({
+    reports: [bukittinggiPayload],
+    reportType: "UMUM",
+    scope: "SINGLE",
+    className: "VII B",
+    semester: "Ganjil",
+    academicYear: "2026/2027"
+  });
+  const pdfPondok = await buildRaporPdfDocument({
+    reports: [bukittinggiPayload],
+    reportType: "PONDOK",
+    scope: "SINGLE",
+    className: "VII B",
+    semester: "Ganjil",
+    academicYear: "2026/2027"
+  });
+  const pdfUmumText = extractReadableTextFromPdf(pdfUmum.arrayBuffer);
+  const pdfPondokText = extractReadableTextFromPdf(pdfPondok.arrayBuffer);
+  assert.ok(pdfUmumText.includes("Kota Bukittinggi, 19 Desember 2026"));
+  assert.ok(!pdfUmumText.includes("Solok"));
+  assert.ok(pdfPondokText.includes("Kota Bukittinggi, 23 Desember 2026"));
+  assert.ok(!pdfPondokText.includes("Solok"));
+
+  // Saat kabupaten kosong tetapi tanggal terisi, hanya menampilkan tanggal tanpa memunculkan "Solok"
+  const noPlacePayload = makeBasePayload({
+    student: makeStudent("51", "Husein", "cls-7", "VII B"),
+    classId: "cls-7",
+    className: "VII B",
+    gradeLevel: "VII",
+    homeroomTeacherName: "Ustadz Ridwan",
+    printConfig: cfg,
+    identity: {
+      ...BASE_IDENTITY,
+      address: "Jl. Pendidikan No. 8",
+      regency: ""
+    }
+  });
+  const htmlNoPlaceUmum = renderToStaticMarkup(
+    React.createElement(ERaporReportSheet, { ...noPlacePayload, reportType: "UMUM" })
+  );
+  const htmlNoPlacePondok = renderToStaticMarkup(
+    React.createElement(ERaporReportSheet, { ...noPlacePayload, reportType: "PONDOK" })
+  );
+  assert.ok(htmlNoPlaceUmum.includes(">19 Desember 2026<"));
+  assert.ok(!htmlNoPlaceUmum.includes("Solok"));
+  assert.ok(htmlNoPlacePondok.includes(">23 Desember 2026<"));
+  assert.ok(!htmlNoPlacePondok.includes("Solok"));
+
+  // Pastikan komponen cetak & PDF tidak lagi mengandung teks hardcoded "Solok"
+  const printableSource = fs.readFileSync(
+    path.resolve("src/components/ERaporPrintable.tsx"),
+    "utf8"
+  );
+  const pdfGenSource = fs.readFileSync(
+    path.resolve("src/utils/raporPdfGenerator.ts"),
+    "utf8"
+  );
+  assert.ok(!printableSource.includes("Solok"), "ERaporPrintable.tsx must not hardcode Solok");
+  assert.ok(!pdfGenSource.includes("Solok"), "raporPdfGenerator.ts must not hardcode Solok");
+
+  // Pastikan partial updateIdentity tidak menimpa field regency dengan APP_CONFIG
+  const identitySvcSource = fs.readFileSync(
+    path.resolve("src/services/schoolIdentity.service.ts"),
+    "utf8"
+  );
+  assert.ok(identitySvcSource.includes("snap.exists()"));
 });

@@ -10,8 +10,15 @@ import {
 } from "./extracurricularHelper";
 import { ERaporReportSheet, ERaporStudentPrintPayload } from "../components/ERaporPrintable";
 import { buildRaporPdfDocument } from "./raporPdfGenerator";
+import fs from "node:fs";
+import path from "node:path";
 import { isWakasisManagerRole } from "./raporAccess";
-import { isUserAssignedToExtracurricular } from "../services/extracurricular.service";
+import {
+  formatExtracurricularUiError,
+  isPermissionDeniedError,
+  isUserAssignedToExtracurricular
+} from "../services/extracurricular.service";
+import { getPrimaryRole } from "../services/user.service";
 import { Student } from "../types";
 import { ERaporExtracurricular, ERaporSettingsConfig } from "../types/eRapor.types";
 
@@ -265,3 +272,105 @@ test("12. Access control helpers preserve Penanggung Jawab assignment and Wakasi
   assert.equal(isWakasisManagerRole({ role: "Wakil Kepala Sekolah" } as any, "Wakasis"), true);
   assert.equal(isWakasisManagerRole({ role: "Guru" } as any, "Guru"), false);
 });
+
+// 13. Format pesan error terstruktur Firestore agar ramah pengguna di UI
+test("13. formatExtracurricularUiError parses FirestoreErrorInfo JSON permission/offline errors and preserves domain validation messages", () => {
+  const permJson = JSON.stringify({
+    error: "Missing or insufficient permissions.",
+    operationType: "list",
+    path: "e_rapor_extracurricular_assessments?extracurricularId=eks_1",
+    authInfo: { userId: "uid_1" }
+  });
+  const permErr = new Error(permJson);
+  assert.equal(isPermissionDeniedError(permErr), true);
+  const formattedPerm = formatExtracurricularUiError(permErr, "Fallback");
+  assert.ok(formattedPerm.includes("Missing or insufficient permissions"));
+  assert.ok(formattedPerm.includes("Wakasis/Admin atau Penanggung Jawab"));
+  assert.ok(!formattedPerm.includes("authInfo"), "Must not leak raw FirestoreErrorInfo JSON to toast/UI");
+
+  const offlineJson = JSON.stringify({
+    error: "Failed to get document because the client is offline (unavailable).",
+    operationType: "list",
+    path: "e_rapor_extracurricular_assessments"
+  });
+  const formattedOffline = formatExtracurricularUiError(new Error(offlineJson), "Fallback");
+  assert.ok(formattedOffline.includes("Koneksi ke database sedang terganggu"));
+
+  const domainErr = new Error("Nilai huruf santri wajib diisi sebelum diajukan untuk validasi.");
+  assert.equal(formatExtracurricularUiError(domainErr, "Fallback"), domainErr.message);
+  assert.equal(formatExtracurricularUiError(null, "Fallback"), "Fallback");
+});
+
+// 14. Sinkronisasi role Wakasis / Kesiswaan / Superadmin pada getPrimaryRole & isWakasisManagerRole
+test("14. getPrimaryRole and isWakasisManagerRole recognize Waka Kesiswaan, Kesiswaan, WAKASIS, and Super Admin consistently", () => {
+  assert.equal(getPrimaryRole(["guru", "waka kesiswaan"]), "waka kesiswaan");
+  assert.equal(getPrimaryRole(["guru", "kesiswaan"]), "kesiswaan");
+  assert.equal(getPrimaryRole(["guru", "WAKASIS"]), "wakasis");
+  assert.equal(getPrimaryRole(["Super Admin"]), "super admin");
+
+  assert.equal(isWakasisManagerRole({ role: "Waka Kesiswaan" } as any), true);
+  assert.equal(isWakasisManagerRole({ role: "kesiswaan" } as any), true);
+  assert.equal(isWakasisManagerRole({ role: "WAKASIS" } as any), true);
+  assert.equal(isWakasisManagerRole({ role: "Super Admin" } as any), true);
+});
+
+// 15. Whitespace trimming pada assignment penanggung jawab ekskul
+test("15. isUserAssignedToExtracurricular trims leading/trailing spaces across UID, userId, and pembinaId", () => {
+  const ekskulWithSpaces: ERaporExtracurricular = {
+    id: "eks_pramuka",
+    name: "Pramuka",
+    pembinaId: "  teacher_pramuka_1 ",
+    pembinaName: "Ustadz Budi",
+    penanggungJawabId: "  teacher_pramuka_1  ",
+    penanggungJawabUid: " uid_pramuka_1 ",
+    active: true
+  };
+
+  assert.equal(isUserAssignedToExtracurricular(ekskulWithSpaces, { uid: "uid_pramuka_1 " }), true);
+  assert.equal(isUserAssignedToExtracurricular(ekskulWithSpaces, { userId: " teacher_pramuka_1" }), true);
+  assert.equal(isUserAssignedToExtracurricular(ekskulWithSpaces, { teacherId: "teacher_pramuka_1 " }), true);
+  assert.equal(isUserAssignedToExtracurricular(ekskulWithSpaces, { uid: "uid_wrong" }), false);
+});
+
+// 16. Audit aturan keamanan Firestore untuk e_rapor_extracurricular_assessments
+test("16. firestore.rules keeps Wakasis/Kesiswaan/Superadmin synced and avoids lookup-limit exhaustion on assessment list queries", () => {
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), "firestore.rules"), "utf8");
+
+  const adminFnMatch = rulesText.match(/function isAdminOrOperator\(\) \{[\s\S]*?\n    \}/);
+  assert.ok(adminFnMatch, "isAdminOrOperator must exist in firestore.rules");
+  for (const roleToken of ["'kesiswaan'", "'waka kesiswaan'", "'wakil kesiswaan'", "'superadmin'", "'super admin'"]) {
+    assert.ok(adminFnMatch[0].includes(roleToken), `isAdminOrOperator must recognize ${roleToken}`);
+  }
+
+  const privFnMatch = rulesText.match(/function isUserDocPrivilegedRapor\(\) \{[\s\S]*?\n    \}/);
+  assert.ok(privFnMatch, "isUserDocPrivilegedRapor must exist in firestore.rules");
+  for (const roleToken of ["'kesiswaan'", "'waka kesiswaan'", "'wakil kesiswaan'", "'superadmin'", "'super admin'"]) {
+    assert.ok(privFnMatch[0].includes(roleToken), `isUserDocPrivilegedRapor must recognize ${roleToken}`);
+  }
+
+  const pjFnMatch = rulesText.match(/function isAssignedExtracurricularPjMatched\(ekskulId\) \{[\s\S]*?\n    \}/);
+  assert.ok(pjFnMatch, "isAssignedExtracurricularPjMatched must exist in firestore.rules");
+  assert.ok(pjFnMatch[0].includes("getUserUidField()"), "PJ matcher must compare against users.uid field");
+
+  const pjWrapperMatch = rulesText.match(/function isAssignedExtracurricularPj\(ekskulId\) \{[\s\S]*?\n    \}/);
+  assert.ok(pjWrapperMatch && pjWrapperMatch[0].includes("isUserDocActive()"), "PJ wrapper must enforce active user status");
+
+  const assessMatch = rulesText.match(/match \/e_rapor_extracurricular_assessments\/\{docId\} \{[\s\S]*?\n    \}/);
+  assert.ok(assessMatch, "match /e_rapor_extracurricular_assessments/{docId} must exist");
+  const listMatch = assessMatch[0].match(/allow list:[\s\S]*?;/);
+  assert.ok(listMatch, "allow list rule must exist on e_rapor_extracurricular_assessments");
+
+  const listRule = listMatch[0];
+  const idxPriv = listRule.indexOf("isPrivilegedRapor()");
+  const idxCanonical = listRule.indexOf("isCanonicalHomeroomClass");
+  const idxPjUid = listRule.indexOf("penanggungJawabUid");
+  const idxPj = listRule.indexOf("isAssignedExtracurricularPj");
+  const idxHomeroom = listRule.indexOf("isHomeroomOfClass");
+
+  assert.ok(idxPriv !== -1 && idxCanonical !== -1 && idxPjUid !== -1 && idxPj !== -1 && idxHomeroom !== -1);
+  assert.ok(
+    idxPriv < idxHomeroom && idxCanonical < idxHomeroom && idxPjUid < idxHomeroom && idxPj < idxHomeroom,
+    "allow list must evaluate privileged, canonical homeroom, direct PJ UID, and assigned PJ BEFORE generic isHomeroomOfClass doc lookups"
+  );
+});
+

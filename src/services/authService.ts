@@ -1,6 +1,8 @@
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  signInWithPopup,
   signOut,
   onAuthStateChanged,
   User
@@ -28,6 +30,7 @@ export interface AuthServiceFirestoreDocSnapshot {
 
 export interface AuthServiceDeps {
   signIn?: (email: string, password: string) => Promise<{ user: User }>;
+  signInWithGoogle?: () => Promise<{ user: User }>;
   createAuthUser?: (email: string, password: string) => Promise<{ user: User }>;
   signOutFn?: () => Promise<void>;
   getUserDoc?: (uid: string) => Promise<AuthServiceFirestoreDocSnapshot>;
@@ -123,6 +126,87 @@ export function classifyFirestoreAuthError(error: unknown, fallbackMessage: stri
   return new AuthServiceError(code, rawMessage || fallbackMessage, error);
 }
 
+export function classifyFirebaseSignInError(error: unknown, fallbackMessage = "Gagal melakukan autentikasi."): AuthServiceError {
+  if (error instanceof AuthServiceError) {
+    return error;
+  }
+
+  const rawCode =
+    typeof (error as any)?.code === "string" ? (error as any).code.trim().toLowerCase() : "";
+  const rawMessage = error instanceof Error ? error.message : String(error || "");
+  const lowerMsg = rawMessage.toLowerCase();
+
+  if (rawCode === "auth/operation-not-allowed" || lowerMsg.includes("operation-not-allowed")) {
+    return new AuthServiceError(
+      "auth/operation-not-allowed",
+      "Login Email & Kata Sandi belum diaktifkan di Firebase Authentication Console. Silakan masuk dengan Google atau aktifkan provider Email/Password di Firebase Console (Authentication → Sign-in method).",
+      error
+    );
+  }
+
+  if (
+    rawCode === "auth/invalid-credential" ||
+    rawCode === "auth/user-not-found" ||
+    rawCode === "auth/wrong-password"
+  ) {
+    return new AuthServiceError(rawCode, "Email/Username atau kata sandi salah.", error);
+  }
+
+  if (rawCode === "auth/too-many-requests") {
+    return new AuthServiceError(
+      rawCode,
+      "Terlalu banyak percobaan login gagal. Silakan tunggu beberapa saat lalu coba lagi.",
+      error
+    );
+  }
+
+  if (rawCode === "auth/network-request-failed") {
+    return new AuthServiceError(
+      rawCode,
+      "Koneksi internet bermasalah. Periksa jaringan Anda lalu coba lagi.",
+      error
+    );
+  }
+
+  if (rawCode === "auth/popup-closed-by-user") {
+    return new AuthServiceError(rawCode, "Login Google dibatalkan sebelum selesai.", error);
+  }
+
+  if (rawCode === "auth/cancelled-popup-request") {
+    return new AuthServiceError(
+      rawCode,
+      "Permintaan popup login sebelumnya dibatalkan. Silakan coba lagi.",
+      error
+    );
+  }
+
+  if (rawCode === "auth/popup-blocked") {
+    return new AuthServiceError(
+      rawCode,
+      "Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.",
+      error
+    );
+  }
+
+  if (rawCode === "auth/unauthorized-domain") {
+    return new AuthServiceError(
+      rawCode,
+      "Domain aplikasi belum terdaftar pada Authorized Domains di Firebase Authentication Console.",
+      error
+    );
+  }
+
+  if (rawCode === "auth/email-already-in-use") {
+    return new AuthServiceError(
+      rawCode,
+      "Email ini sudah terdaftar di Firebase Authentication.",
+      error
+    );
+  }
+
+  return new AuthServiceError(rawCode || "auth/unknown", rawMessage || fallbackMessage, error);
+}
+
 function mapFirestoreProfileData(uid: string, rawData: Record<string, any>): UserProfile {
   const normalizedRoles =
     Array.isArray(rawData.roles) && rawData.roles.length > 0
@@ -153,8 +237,35 @@ export const authService = {
   async authenticate(email: string, password: string, _deps?: AuthServiceDeps): Promise<User> {
     const signInFn =
       _deps?.signIn ?? ((targetEmail: string, targetPass: string) => signInWithEmailAndPassword(auth, targetEmail, targetPass));
-    const userCredential = await signInFn(email, password);
-    return userCredential.user;
+    try {
+      const userCredential = await signInFn(email, password);
+      return userCredential.user;
+    } catch (error) {
+      throw classifyFirebaseSignInError(error);
+    }
+  },
+
+  // Authenticate via Google popup without modifying or auto-creating Firestore profile directly
+  async authenticateWithGoogle(_deps?: AuthServiceDeps): Promise<User> {
+    const signInWithGoogleFn =
+      _deps?.signInWithGoogle ??
+      (() => {
+        if (!auth) {
+          throw new AuthServiceError(
+            "auth/not-configured",
+            "Layanan Firebase Authentication belum terkonfigurasi."
+          );
+        }
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: "select_account" });
+        return signInWithPopup(auth, provider);
+      });
+    try {
+      const userCredential = await signInWithGoogleFn();
+      return userCredential.user;
+    } catch (error) {
+      throw classifyFirebaseSignInError(error, "Gagal masuk menggunakan akun Google.");
+    }
   },
 
   // Login user and read verified profile from Firestore (never fabricates a profile on Firestore errors)
@@ -183,7 +294,12 @@ export const authService = {
     const createFn =
       _deps?.createAuthUser ??
       ((targetEmail: string, targetPass: string) => createUserWithEmailAndPassword(auth, targetEmail, targetPass));
-    const userCredential = await createFn(email, password);
+    let userCredential;
+    try {
+      userCredential = await createFn(email, password);
+    } catch (error) {
+      throw classifyFirebaseSignInError(error, "Gagal mendaftarkan akun pengguna.");
+    }
     const user = userCredential.user;
 
     const profile: UserProfile = {

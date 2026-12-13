@@ -202,6 +202,54 @@ export async function resolveCanonicalTeacherId(
 }
 
 /**
+ * In-memory, read-only resolver for any active teacher account whose users/{uid}.teacherId
+ * is missing/blank, matching deterministically by teachers.userId == uid first and
+ * case-insensitive teachers.email as legacy fallback. Never writes to Firestore.
+ */
+export async function findLinkedTeacherDocIdForActiveUser(
+  user: (Pick<UserProfile, "uid" | "userId" | "email" | "teacherId" | "status"> & { isDeleted?: boolean }) | null | undefined
+): Promise<string | null> {
+  if (!user || !isUserProfileActive(user)) return null;
+
+  const directTid = getCanonicalTeacherDocIdForUser(user);
+  if (directTid) {
+    return directTid;
+  }
+
+  const targetUid = (user.uid || user.userId || "").trim();
+  const lowerEmail = (user.email || "").trim().toLowerCase();
+  if (!targetUid && !lowerEmail) return null;
+
+  try {
+    const teachersRef = collection(db, "teachers");
+    if (targetUid) {
+      const qByUid = query(teachersRef, where("userId", "==", targetUid));
+      const snapByUid = await getDocs(qByUid);
+      const activeMatch = snapByUid.docs.find((d) => d.data().isDeleted !== true);
+      if (activeMatch) {
+        return activeMatch.id;
+      }
+    }
+
+    if (lowerEmail) {
+      const allSnap = await getDocs(teachersRef);
+      for (const d of allSnap.docs) {
+        const data = d.data();
+        if (data.isDeleted === true) continue;
+        const tEmail = typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
+        if (tEmail && tEmail === lowerEmail) {
+          return d.id;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[homeroomService] Non-fatal error finding linked teacher doc:", err);
+  }
+
+  return null;
+}
+
+/**
  * Collects all candidate identity keys for an active teacher/user to ensure robust canonical matching.
  * Never uses display names or emails as identity keys.
  */

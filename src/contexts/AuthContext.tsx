@@ -10,6 +10,7 @@ import { Loader2, AlertTriangle, RefreshCw, LogOut } from "lucide-react";
 import { useToast } from "./ToastContext";
 import { APP_CONFIG } from "../config/appConfig";
 import { getCanonicalHomeroomBinding } from "../utils/homeroomCanonicalBindings";
+import { findLinkedTeacherDocIdForActiveUser } from "../services/homeroom.service";
 
 export const AUTH_VERIFY_TIMEOUT_MS = 20_000;
 const TEACHER_ENRICH_TIMEOUT_MS = 5_000;
@@ -109,10 +110,32 @@ export const buildProfile = async (dbUser: any): Promise<UserProfile> => {
   const canonicalBinding = isUserStatusActive(dbUser)
     ? getCanonicalHomeroomBinding({ uid: resolvedUid, userId: resolvedUid, status: dbUser.status })
     : null;
-  const effectiveTeacherId =
+  let effectiveTeacherId =
     (typeof dbUser.teacherId === "string" && dbUser.teacherId.trim() !== ""
       ? dbUser.teacherId.trim()
       : canonicalBinding?.teacherDocId) || dbUser.teacherId;
+
+  if (!effectiveTeacherId && isUserStatusActive(dbUser)) {
+    try {
+      const linkedTid = await withTimeout(
+        findLinkedTeacherDocIdForActiveUser({
+          uid: resolvedUid,
+          userId: resolvedUid,
+          email: dbUser.email,
+          teacherId: dbUser.teacherId,
+          status: dbUser.status,
+          isDeleted: dbUser.isDeleted
+        }),
+        TEACHER_ENRICH_TIMEOUT_MS,
+        "Timeout mencocokkan relasi guru"
+      );
+      if (linkedTid) {
+        effectiveTeacherId = linkedTid;
+      }
+    } catch (e) {
+      console.warn("Non-fatal: could not resolve linked teacherId in buildProfile:", e);
+    }
+  }
 
   try {
     const enriched = await withTimeout(
@@ -171,6 +194,7 @@ export interface VerifySessionDeps {
   clearQueryCache: () => Promise<void>;
   getStoredActiveRole: (uid: string) => string | null;
   toast: (message: string, type?: "success" | "error" | "info" | "warning") => void;
+  resolveLinkedTeacherId?: (profile: any) => Promise<string | null>;
   isStillAuthenticated?: (expectedUid: string) => boolean;
   timeoutMs?: number;
 }
@@ -267,7 +291,7 @@ export async function verifyAuthenticatedSession(
 
     // Enforce: Guru must be linked to a teacherId (never fallback to empty teacherId)
     const roles = Array.isArray(profile.roles) && profile.roles.length > 0 ? profile.roles : [profile.role];
-    const effectiveTeacherId =
+    let effectiveTeacherId =
       (typeof profile.teacherId === "string" && profile.teacherId.trim() !== ""
         ? profile.teacherId.trim()
         : getCanonicalHomeroomBinding({
@@ -275,6 +299,22 @@ export async function verifyAuthenticatedSession(
             userId: profile.userId || profile.id || firebaseUser.uid,
             status: profile.status
           })?.teacherDocId) || "";
+
+    if (!effectiveTeacherId && deps.resolveLinkedTeacherId) {
+      try {
+        const linkedTid = await withTimeout(
+          deps.resolveLinkedTeacherId(profile),
+          TEACHER_ENRICH_TIMEOUT_MS,
+          "Timeout mencocokkan relasi guru"
+        );
+        if (linkedTid && linkedTid.trim() !== "") {
+          effectiveTeacherId = linkedTid.trim();
+        }
+      } catch (linkErr) {
+        console.warn("Non-fatal error resolving linked teacherId during verifyAuthenticatedSession:", linkErr);
+      }
+    }
+
     if (roles.some((r: string) => (r || "").toLowerCase().trim() === "guru") && !effectiveTeacherId) {
       deps.toast(
         "Sesi ditolak: Akun Guru harus dihubungkan dengan data Guru terlebih dahulu.",
@@ -295,7 +335,12 @@ export async function verifyAuthenticatedSession(
       return { outcome: "rejected", reason: "Akun Guru belum dihubungkan ke data Guru." };
     }
 
-    const mappedProfile = await deps.buildProfile(profile);
+    const effectiveProfile =
+      effectiveTeacherId && effectiveTeacherId !== profile.teacherId
+        ? { ...profile, teacherId: effectiveTeacherId }
+        : profile;
+
+    const mappedProfile = await deps.buildProfile(effectiveProfile);
     const storedActiveRole = deps.getStoredActiveRole(mappedProfile.uid);
     if (storedActiveRole) {
       const matchedStoredRole = mappedProfile.roles?.find(
@@ -330,6 +375,7 @@ interface AuthContextType {
   loading: boolean;
   authError: string | null;
   login: (identifier: string, password: string) => Promise<UserProfile>;
+  loginWithGoogle: () => Promise<UserProfile>;
   register: (email: string, password: string, displayName: string, role: string) => Promise<UserProfile>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -373,6 +419,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       },
       toast,
+      resolveLinkedTeacherId: (profile) =>
+        findLinkedTeacherDocIdForActiveUser({
+          uid: profile.userId || profile.id,
+          userId: profile.userId || profile.id,
+          email: profile.email,
+          teacherId: profile.teacherId,
+          status: profile.status,
+          isDeleted: profile.isDeleted
+        }),
       isStillAuthenticated: (expectedUid) => Boolean(auth?.currentUser && auth.currentUser.uid === expectedUid)
     }),
     [clearQueryCache, toast]
@@ -447,8 +502,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const login = async (identifier: string, password: string) => {
     isLoginFlowActiveRef.current = true;
-    const seq = ++authEventSeqRef.current;
-    setLoading(true);
+    ++authEventSeqRef.current;
     setAuthError(null);
     try {
       let emailAddress = identifier.trim();
@@ -505,9 +559,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error("Sesi autentikasi berakhir sebelum verifikasi selesai.");
     } finally {
       isLoginFlowActiveRef.current = false;
-      if (seq === authEventSeqRef.current) {
-        setLoading(false);
+    }
+  };
+
+  const loginWithGoogle = async () => {
+    isLoginFlowActiveRef.current = true;
+    ++authEventSeqRef.current;
+    setAuthError(null);
+    try {
+      const firebaseUser = await authService.authenticateWithGoogle();
+      const result = await verifyAuthenticatedSession(firebaseUser, buildVerifyDeps());
+
+      if (result.outcome === "authenticated") {
+        setAuthError(null);
+        setUser(result.user);
+        return result.user;
       }
+
+      if (result.outcome === "rejected") {
+        setUser(null);
+        setAuthError(null);
+        throw new Error(result.reason);
+      }
+
+      if (result.outcome === "error") {
+        setUser(null);
+        setAuthError(result.message);
+        throw new Error(result.message);
+      }
+
+      setUser(null);
+      setAuthError(null);
+      throw new Error("Sesi autentikasi Google berakhir sebelum verifikasi selesai.");
+    } finally {
+      isLoginFlowActiveRef.current = false;
     }
   };
 
@@ -566,7 +651,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const roles = Array.isArray(dbUser.roles) && dbUser.roles.length > 0 ? dbUser.roles : [dbUser.role];
-      const effectiveTeacherId =
+      let effectiveTeacherId =
         (typeof dbUser.teacherId === "string" && dbUser.teacherId.trim() !== ""
           ? dbUser.teacherId.trim()
           : getCanonicalHomeroomBinding({
@@ -574,6 +659,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               userId: dbUser.userId || dbUser.id || targetUid,
               status: dbUser.status
             })?.teacherDocId) || "";
+
+      if (!effectiveTeacherId) {
+        try {
+          const linkedTid = await withTimeout(
+            findLinkedTeacherDocIdForActiveUser({
+              uid: dbUser.userId || dbUser.id || targetUid,
+              userId: dbUser.userId || dbUser.id || targetUid,
+              email: dbUser.email,
+              teacherId: dbUser.teacherId,
+              status: dbUser.status,
+              isDeleted: dbUser.isDeleted
+            }),
+            TEACHER_ENRICH_TIMEOUT_MS,
+            "Timeout mencocokkan relasi guru"
+          );
+          if (linkedTid) {
+            effectiveTeacherId = linkedTid;
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
       if (roles.some((r: string) => (r || "").toLowerCase().trim() === "guru") && !effectiveTeacherId) {
         await clearQueryCache();
         setUser(null);
@@ -581,7 +689,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      const mappedProfile = await buildProfile(dbUser);
+      const effectiveDbUser =
+        effectiveTeacherId && effectiveTeacherId !== dbUser.teacherId
+          ? { ...dbUser, teacherId: effectiveTeacherId }
+          : dbUser;
+
+      const mappedProfile = await buildProfile(effectiveDbUser);
       const storedActiveRole = localStorage.getItem(`active_role_${mappedProfile.uid}`);
       if (storedActiveRole) {
         const matchedStoredRole = mappedProfile.roles?.find(
@@ -668,7 +781,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }
 
   return (
-    <AuthContext.Provider value={{ user, activeRole: user?.role || null, loading, authError, login, register, logout, refreshProfile, retryVerification, switchRole }}>
+    <AuthContext.Provider value={{ user, activeRole: user?.role || null, loading, authError, login, loginWithGoogle, register, logout, refreshProfile, retryVerification, switchRole }}>
       {children}
     </AuthContext.Provider>
   );

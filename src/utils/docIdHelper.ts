@@ -26,6 +26,18 @@ export function buildAssignmentDocId(
   ].join("_");
 }
 
+export function buildSubjectTeachersDocId(
+  academicYearId: string,
+  semesterId: string,
+  subjectId: string
+): string {
+  return [
+    sanitizeDocIdPart(academicYearId),
+    sanitizeDocIdPart(semesterId),
+    sanitizeDocIdPart(subjectId)
+  ].join("_");
+}
+
 export function buildVersionedAssignmentDocId(
   academicYearId: string,
   semesterId: string,

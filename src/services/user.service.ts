@@ -59,14 +59,39 @@ const TEACHER_ROLE_ALIAS_SET = new Set([
   "guru",
   "guru mapel",
   "guru_mapel",
+  "guru-mapel",
+  "guru mata pelajaran",
+  "guru_mata_pelajaran",
+  "guru umum",
+  "guru_umum",
+  "guru agama",
+  "guru_agama",
+  "guru diniyah",
+  "guru_diniyah",
   "guru pondok",
   "guru_pondok",
+  "guru-pondok",
   "guru kepesantrenan",
   "guru_kepesantrenan",
   "guru tahfidz",
   "guru_tahfidz",
+  "guru tahsin",
+  "guru_tahsin",
+  "guru quran",
+  "guru al-quran",
+  "guru al quran",
+  "guru kelas",
+  "guru_kelas",
+  "guru bk",
+  "guru_bk",
+  "ustadz",
+  "ustadzah",
+  "asatidz",
+  "pengajar",
+  "pendidik",
   "wali kelas",
   "wali_kelas",
+  "wali-kelas",
   "walikelas"
 ]);
 
@@ -82,13 +107,13 @@ const ROLE_PRIORITY_ALIASES: Record<string, string[]> = {
     "wakakurikulum",
     "kurikulum"
   ],
-  "wakasis": ["wakasis", "wakasarpras"],
+  "wakasis": ["wakasis", "waka kesiswaan", "wakil kesiswaan", "kesiswaan", "wakasarpras", "waka sarpras"],
   "guru": Array.from(TEACHER_ROLE_ALIAS_SET),
-  "guru halaqoh": ["guru halaqoh", "guru_halaqoh"],
+  "guru halaqoh": ["guru halaqoh", "guru_halaqoh", "guru-halaqoh"],
   "musrif": ["musrif", "musyrif"],
   "tata usaha": ["tata usaha", "tata_usaha"],
-  "operator": ["operator"],
-  "admin": ["admin"]
+  "operator": ["operator", "operator sekolah", "operator simak"],
+  "admin": ["admin", "superadmin", "super admin", "admin sekolah", "admin simak"]
 };
 
 export function getPrimaryRole(roles: string[]): string {
@@ -99,16 +124,19 @@ export function getPrimaryRole(roles: string[]): string {
 
   const normalizedMap = cleanRoles.map((raw) => ({
     raw,
-    norm: raw.toLowerCase().trim()
+    norm: raw.toLowerCase().trim(),
+    spaced: raw.toLowerCase().trim().replace(/[-_]+/g, " ").replace(/\s+/g, " ")
   }));
 
   for (const priority of ROLE_PRIORITIES) {
-    const exactMatch = normalizedMap.find((entry) => entry.norm === priority);
+    const exactMatch = normalizedMap.find((entry) => entry.norm === priority || entry.spaced === priority);
     if (exactMatch) {
       return exactMatch.norm;
     }
     const aliases = ROLE_PRIORITY_ALIASES[priority] || [];
-    const aliasMatch = normalizedMap.find((entry) => aliases.includes(entry.norm));
+    const aliasMatch = normalizedMap.find(
+      (entry) => aliases.includes(entry.norm) || aliases.includes(entry.spaced)
+    );
     if (aliasMatch) {
       return aliasMatch.norm;
     }
@@ -119,13 +147,14 @@ export function getPrimaryRole(roles: string[]): string {
 /**
  * Mirrors firestore.rules `isUserDocActive()`:
  * - Rejects deleted docs (`isDeleted === true`)
- * - Allows `"Aktif"`, `"aktif"`, and legacy accounts with omitted (`undefined`) status
- * - Rejects `""`, `null`, `"Nonaktif"`, `"Menunggu Aktivasi"`, `"Ditangguhkan"`, etc.
+ * - Allows `"Aktif"` / `"aktif"` / `"AKTIF"` (trimmed) and legacy accounts with omitted (`undefined`) status
+ * - Rejects `""`, `null`, `"Nonaktif"`, `"Menunggu Aktivasi"`, `"Ditangguhkan"`, `"Suspended"`, etc.
  */
 export function isUserStatusActive(user?: { status?: unknown; isDeleted?: boolean } | null): boolean {
   if (!user || user.isDeleted === true) return false;
   if (user.status === undefined) return true;
-  return user.status === "Aktif" || user.status === "aktif";
+  if (typeof user.status !== "string") return false;
+  return user.status.trim().toLowerCase() === "aktif";
 }
 
 export function getBrowserAndOS() {

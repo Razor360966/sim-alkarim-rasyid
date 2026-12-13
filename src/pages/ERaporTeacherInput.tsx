@@ -7,6 +7,7 @@ import { semesterService } from "../services/semester.service";
 import { classService } from "../services/classService";
 import { subjectService } from "../services/subjectService";
 import { scheduleService } from "../services/schedule.service";
+import { curriculumMatrixService } from "../services/curriculumMatrixService";
 import { teacherAssignmentService, getTodayDateString } from "../services/teacherAssignment.service";
 import { studentService } from "../services/studentService";
 import {
@@ -20,13 +21,17 @@ import { AcademicYear, Semester, Class, Subject, Student, ActiveTeacherAssignmen
 import { isStudentActive } from "../utils/studentHelper";
 import {
   cleanAssignedTeacherId,
+  findSubjectTeacherPointerMismatches,
   findTeacherAssignmentPointerMismatches,
   hasInitializedActivePeriodAssignments,
   isPrivilegedRaporRole,
   resolveEffectivePeriodTeacher,
-  resolveTeacherInputClassIds
+  resolveHomeroomAndSubjectInputScope,
+  resolveSubjectOwnerTeacherIdForInput,
+  resolveSubjectScopedInputScope
 } from "../utils/raporAccess";
 import { getTeacherIdentityCandidates, resolveTeacherIdentityProfile } from "../services/homeroom.service";
+import { isClassStatusActive } from "../utils/homeroomCanonicalBindings";
 import { buildAssignmentDocId } from "../utils/docIdHelper";
 import { formatFirestoreErrorMessage } from "../utils/firestoreError";
 import {
@@ -99,6 +104,11 @@ export default function ERaporTeacherInput() {
   const [selectedEkskulId, setSelectedEkskulId] = useState<string>("");
   const [subjectsLoadedKey, setSubjectsLoadedKey] = useState<string>("");
   const [subjectAssignedTeacherMap, setSubjectAssignedTeacherMap] = useState<Record<string, string>>({});
+  const [teacherSubjectsByClassMap, setTeacherSubjectsByClassMap] = useState<Record<string, Subject[]>>({});
+  const [homeroomClassIds, setHomeroomClassIds] = useState<Set<string>>(new Set());
+  const [taughtSubjectsByClassMap, setTaughtSubjectsByClassMap] = useState<Record<string, Set<string>>>({});
+  const [subjectAssignedTeacherByClassMap, setSubjectAssignedTeacherByClassMap] = useState<Record<string, Record<string, string>>>({});
+  const [teacherScopePeriodKey, setTeacherScopePeriodKey] = useState<string>("");
 
   // Loaded Data
   const [students, setStudents] = useState<Student[]>([]);
@@ -123,6 +133,7 @@ export default function ERaporTeacherInput() {
   const isTeacherRole = !isPrivilegedActor;
   const [resolvedCanonicalTid, setResolvedCanonicalTid] = useState<string | null>(null);
   const [extraCandidateTeacherIds, setExtraCandidateTeacherIds] = useState<string[]>([]);
+  const [isResolvingTeacherIdentity, setIsResolvingTeacherIdentity] = useState<boolean>(true);
   const canonicalTeacherId = resolvedCanonicalTid || user?.teacherId || user?.uid || user?.userId || "";
   const candidateTeacherIds = useMemo(
     () =>
@@ -132,6 +143,13 @@ export default function ERaporTeacherInput() {
 
   useEffect(() => {
     let active = true;
+    if (!user) {
+      setResolvedCanonicalTid(null);
+      setExtraCandidateTeacherIds([]);
+      setIsResolvingTeacherIdentity(false);
+      return;
+    }
+    setIsResolvingTeacherIdentity(true);
     resolveTeacherIdentityProfile(user)
       .then((profile) => {
         if (active) {
@@ -139,7 +157,12 @@ export default function ERaporTeacherInput() {
           setExtraCandidateTeacherIds(profile.extraCandidateIds);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (active) {
+          setIsResolvingTeacherIdentity(false);
+        }
+      });
     return () => {
       active = false;
     };
@@ -168,6 +191,27 @@ export default function ERaporTeacherInput() {
     return subjects.some((s) => s.id === selectedSubjectId);
   }, [isTeacherRole, inputMode, selectedSubjectId, subjects]);
 
+  const isHomeroomForSelectedClass = useMemo(() => {
+    const normClassId = (selectedClassId || "").trim();
+    return Boolean(normClassId && homeroomClassIds.has(normClassId));
+  }, [selectedClassId, homeroomClassIds]);
+
+  const isAssignedTeacherForSelectedSubject = useMemo(() => {
+    if (!isTeacherRole) return true;
+    const normClassId = (selectedClassId || "").trim();
+    const normSubId = (selectedSubjectId || "").trim();
+    if (!normClassId || !normSubId) return false;
+    return Boolean(taughtSubjectsByClassMap[normClassId]?.has(normSubId));
+  }, [isTeacherRole, selectedClassId, selectedSubjectId, taughtSubjectsByClassMap]);
+
+  const isHomeroomNonPengampuMode =
+    isTeacherRole &&
+    inputMode === "MAPEL" &&
+    isHomeroomForSelectedClass &&
+    Boolean(selectedSubjectId) &&
+    isTeacherAuthorizedForSubject &&
+    !isAssignedTeacherForSelectedSubject;
+
   // Pondok Scheme Configuration States & Grid Load Error State
   const [pondokScheme, setPondokScheme] = useState<ERaporPondokScheme | null>(null);
   const [masterLoadError, setMasterLoadError] = useState<string | null>(null);
@@ -189,21 +233,15 @@ export default function ERaporTeacherInput() {
     Boolean(schemeLoadError) ||
     Boolean(gridLoadError);
 
-  const resolveSubjectOwnerTeacherId = (existingTeacherId?: string): string => {
-    const assignedTid = cleanAssignedTeacherId(subjectAssignedTeacherMap[selectedSubjectId]);
-    if (assignedTid) {
-      return assignedTid;
-    }
-    const cleanExisting = cleanAssignedTeacherId(existingTeacherId);
-    if (!isTeacherRole) {
-      // Privileged roles preserve any legacy owner on existing docs but never stamp Admin UID into teacherId
-      return cleanExisting;
-    }
-    if (cleanExisting) {
-      return cleanExisting;
-    }
-    return canonicalTeacherId || user?.uid || "";
-  };
+  const resolveSubjectOwnerTeacherId = (existingTeacherId?: string): string =>
+    resolveSubjectOwnerTeacherIdForInput({
+      isPrivilegedActor,
+      isAssignedSubjectTeacher: isAssignedTeacherForSelectedSubject,
+      assignedSubjectTeacherId: subjectAssignedTeacherMap[selectedSubjectId],
+      existingTeacherId,
+      canonicalTeacherId,
+      fallbackUserUid: user?.uid
+    });
   const [showSchemeEditor, setShowSchemeEditor] = useState<boolean>(false);
   const [isSavingScheme, setIsSavingScheme] = useState<boolean>(false);
   const [schemeForm, setSchemeForm] = useState<{
@@ -294,34 +332,83 @@ export default function ERaporTeacherInput() {
   }, [isPrivilegedActor, selectedAcademicYearId, selectedSemesterId, user?.uid]);
 
   // 2. Fetch Classes based on Role & Year/Semester
+  // For non-admin teachers: restrict by assigned subject (mapel), NOT by class — all active classes VII-IX
+  // where the teacher's assigned subject(s) exist are accessible. Admin/privileged roles have no restriction.
   useEffect(() => {
+    let cancelled = false;
     async function loadClasses() {
       if (!selectedAcademicYearId || !selectedSemesterId) return;
+      if (isTeacherRole && isResolvingTeacherIdentity) return;
+      const periodKey = `${selectedAcademicYearId}_${selectedSemesterId}`;
       setClassesLoadError(null);
       setPeriodHasNoActiveAssignments(false);
       setPointerSyncWarning(null);
+      setTeacherScopePeriodKey("");
       try {
         const rawClasses = await classService.getClasses();
-        const allClasses = rawClasses.filter(
-          (c) => !c.isDeleted && (!c.status || c.status.toLowerCase().trim() !== "nonaktif")
-        );
+        const allClasses = rawClasses.filter((c) => isClassStatusActive(c));
         if (isTeacherRole && user?.uid) {
-          const [allScheds, periodAssignments, periodPointers] = await Promise.all([
+          const [
+            allSubjects,
+            allScheds,
+            periodAssignments,
+            periodPointers,
+            subjectTeacherPointers,
+            curriculumMatrix
+          ] = await Promise.all([
+            subjectService.getSubjects(),
             scheduleService.getSchedules(selectedAcademicYearId, selectedSemesterId),
             teacherAssignmentService.getTeacherAssignmentsByPeriod(selectedAcademicYearId, selectedSemesterId),
-            teacherAssignmentService.getActiveTeacherAssignmentPointersByPeriod(selectedAcademicYearId, selectedSemesterId)
+            teacherAssignmentService.getActiveTeacherAssignmentPointersByPeriod(selectedAcademicYearId, selectedSemesterId),
+            teacherAssignmentService.getActiveSubjectTeachersPointersByPeriod(selectedAcademicYearId, selectedSemesterId),
+            curriculumMatrixService.getCurriculumMatrix().catch(() => [])
           ]);
+          if (cancelled) return;
 
-          const { classIds, hasActivePeriodAssignments } = resolveTeacherInputClassIds({
+          const reportableSubjects = allSubjects.filter((s) => isSubjectReportVisible(s));
+          const todayStr = getTodayDateString();
+          const targetAcademicYear =
+            academicYears.find((y) => y.id === selectedAcademicYearId) || null;
+          const subjectScope = resolveSubjectScopedInputScope({
             academicYearId: selectedAcademicYearId,
             semesterId: selectedSemesterId,
             candidateTeacherIds,
+            allClasses,
+            reportableSubjects,
             periodPointers,
             periodAssignments,
             schedules: allScheds,
-            todayStr: getTodayDateString()
+            curriculumMatrix,
+            todayStr
           });
-          setPeriodHasNoActiveAssignments(!hasActivePeriodAssignments);
+          const {
+            allowedSubjectIds,
+            allowedClasses,
+            homeroomClassIds: resolvedHomeroomClassIds,
+            subjectsByClassId,
+            taughtSubjectIdsByClassId,
+            subjectAssignedTeacherByClassId,
+            hasActivePeriodAssignments
+          } = resolveHomeroomAndSubjectInputScope({
+            user,
+            academicYearId: selectedAcademicYearId,
+            semesterId: selectedSemesterId,
+            targetAcademicYear,
+            canonicalTeacherId: resolvedCanonicalTid,
+            extraCandidateIds: extraCandidateTeacherIds,
+            candidateTeacherIds,
+            allClasses,
+            reportableSubjects,
+            periodPointers,
+            periodAssignments,
+            schedules: allScheds,
+            curriculumMatrix,
+            todayStr,
+            precomputedSubjectScope: subjectScope
+          });
+          setPeriodHasNoActiveAssignments(
+            !hasActivePeriodAssignments && resolvedHomeroomClassIds.size === 0
+          );
 
           const pointerMismatches = findTeacherAssignmentPointerMismatches({
             academicYearId: selectedAcademicYearId,
@@ -329,21 +416,32 @@ export default function ERaporTeacherInput() {
             candidateTeacherIds,
             periodPointers,
             periodAssignments,
-            todayStr: getTodayDateString()
+            todayStr
           });
-          if (pointerMismatches.length > 0) {
+          const subjectPointerMismatches = findSubjectTeacherPointerMismatches({
+            academicYearId: selectedAcademicYearId,
+            semesterId: selectedSemesterId,
+            allowedSubjectIds,
+            candidateTeacherIds,
+            userEmail: user?.email,
+            subjectTeacherPointers
+          });
+          if (pointerMismatches.length > 0 || subjectPointerMismatches.length > 0) {
             setPointerSyncWarning(
-              "Sebagian penugasan mengajar Anda di periode ini belum tersinkron ke indeks otorisasi Firestore (active_teacher_assignments). Jika muncul pesan izin ditolak saat membuka atau menyimpan nilai, minta Admin/Kurikulum membuka menu Input Nilai atau menyimpan ulang penugasan terkait agar sinkronisasi pointer dijalankan."
+              "Sebagian penugasan mata pelajaran Anda di periode ini belum tersinkron ke indeks otorisasi Firestore (active_teacher_assignments / active_subject_teachers). Jika muncul pesan izin ditolak saat membuka atau menyimpan nilai lintas kelas VII–IX, minta Admin/Kurikulum membuka menu Input Nilai satu kali dan pastikan aturan Firestore terbaru sudah dipublikasikan."
             );
           }
 
-          // Guru & Wali Kelas only see classes where they actively teach at least 1 assigned subject
-          const filtered = allClasses.filter((c) => classIds.has((c.id || c.classId || "").trim()));
-          setClasses(filtered);
+          setHomeroomClassIds(resolvedHomeroomClassIds);
+          setTaughtSubjectsByClassMap(taughtSubjectIdsByClassId);
+          setSubjectAssignedTeacherByClassMap(subjectAssignedTeacherByClassId);
+          setTeacherSubjectsByClassMap(subjectsByClassId);
+          setTeacherScopePeriodKey(periodKey);
+          setClasses(allowedClasses);
           setSelectedClassId((prev) =>
-            prev && filtered.some((c) => c.id === prev) ? prev : (filtered[0]?.id || "")
+            prev && allowedClasses.some((c) => c.id === prev) ? prev : (allowedClasses[0]?.id || "")
           );
-          if (filtered.length === 0) {
+          if (allowedClasses.length === 0) {
             setSubjects([]);
             setSelectedSubjectId("");
             setStudents([]);
@@ -352,6 +450,12 @@ export default function ERaporTeacherInput() {
             setPondokAssessmentsMap(new Map());
           }
         } else {
+          if (cancelled) return;
+          setHomeroomClassIds(new Set());
+          setTaughtSubjectsByClassMap({});
+          setSubjectAssignedTeacherByClassMap({});
+          setTeacherSubjectsByClassMap({});
+          setTeacherScopePeriodKey(periodKey);
           setClasses(allClasses);
           setSelectedClassId((prev) =>
             prev && allClasses.some((c) => c.id === prev) ? prev : (allClasses[0]?.id || "")
@@ -359,23 +463,33 @@ export default function ERaporTeacherInput() {
         }
       } catch (e) {
         console.error("Error loading classes:", e);
-        const msg = formatFirestoreErrorMessage(
-          e,
-          "memuat daftar kelas yang Anda ampu",
-          "Pastikan akun guru Anda aktif dan memiliki data penugasan mengajar pada semester ini."
-        );
-        setClassesLoadError(msg);
-        setClasses([]);
-        setSelectedClassId("");
-        setSubjects([]);
-        setSelectedSubjectId("");
-        toast(msg, "error");
+        if (!cancelled) {
+          const msg = formatFirestoreErrorMessage(
+            e,
+            "memuat daftar kelas untuk mata pelajaran yang Anda ampu",
+            "Pastikan akun guru Anda aktif dan memiliki data penugasan mata pelajaran atau Wali Kelas pada semester ini."
+          );
+          setClassesLoadError(msg);
+          setHomeroomClassIds(new Set());
+          setTaughtSubjectsByClassMap({});
+          setSubjectAssignedTeacherByClassMap({});
+          setTeacherSubjectsByClassMap({});
+          setTeacherScopePeriodKey("");
+          setClasses([]);
+          setSelectedClassId("");
+          setSubjects([]);
+          setSelectedSubjectId("");
+          toast(msg, "error");
+        }
       }
     }
     loadClasses();
-  }, [selectedAcademicYearId, selectedSemesterId, isTeacherRole, user?.uid, candidateTeacherIds, reloadNonce]);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedAcademicYearId, selectedSemesterId, academicYears, isTeacherRole, isResolvingTeacherIdentity, resolvedCanonicalTid, extraCandidateTeacherIds, user?.uid, user?.email, candidateTeacherIds, reloadNonce]);
 
-  // 3. Fetch Subjects based on Selected Class & Teacher
+  // 3. Fetch Subjects based on Selected Class & Teacher (subject-scoped across VII-IX + all offered subjects in homeroom class, full for Admin)
   useEffect(() => {
     let cancelled = false;
     async function loadSubjects() {
@@ -387,8 +501,43 @@ export default function ERaporTeacherInput() {
         setSubjectAssignedTeacherMap({});
         return;
       }
+      const expectedPeriodKey = `${selectedAcademicYearId}_${selectedSemesterId}`;
+      if (isTeacherRole && teacherScopePeriodKey !== expectedPeriodKey) {
+        return;
+      }
       const targetKey = `${selectedAcademicYearId}_${selectedSemesterId}_${selectedClassId}`;
       try {
+        const normSelectedClassId = selectedClassId.trim();
+
+        if (isTeacherRole) {
+          const allowedForClass = teacherSubjectsByClassMap[normSelectedClassId] || [];
+          const teacherMapForClass: Record<string, string> = {
+            ...(subjectAssignedTeacherByClassMap[normSelectedClassId] || {})
+          };
+          const taughtForClass = taughtSubjectsByClassMap[normSelectedClassId];
+          allowedForClass.forEach((sub) => {
+            const subId = (sub.id || "").trim();
+            if (
+              subId &&
+              !teacherMapForClass[subId] &&
+              taughtForClass?.has(subId) &&
+              canonicalTeacherId
+            ) {
+              teacherMapForClass[subId] = canonicalTeacherId;
+            }
+          });
+          if (cancelled) return;
+          setSubjectAssignedTeacherMap(teacherMapForClass);
+          setSubjects(allowedForClass);
+          setSelectedSubjectId((prev) =>
+            prev && allowedForClass.some((s) => s.id === prev)
+              ? prev
+              : (allowedForClass.length > 0 ? allowedForClass[0].id! : "")
+          );
+          setSubjectsLoadedKey(targetKey);
+          return;
+        }
+
         const allSubjects = await subjectService.getSubjects();
         const reportableSubjects = allSubjects.filter((s) => isSubjectReportVisible(s));
         const [allScheds, periodAssignments, periodPointers] = await Promise.all([
@@ -402,7 +551,6 @@ export default function ERaporTeacherInput() {
           periodAssignments,
           todayStr
         );
-        const normSelectedClassId = selectedClassId.trim();
         const scheds = allScheds.filter((s) => (s.classId || "").trim() === normSelectedClassId);
         const validSubjIds = new Set<string>();
         const teacherMapForClass: Record<string, string> = {};
@@ -430,7 +578,7 @@ export default function ERaporTeacherInput() {
             todayStr
           });
 
-        // Record assigned teacherId per subject for both teacher authorization and Admin scheme/grade creation
+        // Record assigned teacherId per subject for Admin scheme/grade creation
         reportableSubjects.forEach((sub) => {
           const subId = (sub.id || "").trim();
           if (!subId) return;
@@ -448,51 +596,22 @@ export default function ERaporTeacherInput() {
           }
         });
 
-        if (isTeacherRole && candidateTeacherIds.size > 0) {
-          // Priority 1: Check active_teacher_assignments / teacher_assignments SSOT
-          reportableSubjects.forEach((sub) => {
-            const subId = (sub.id || "").trim();
-            if (!subId) return;
-            const eff = resolveEffectiveTeacher(subId);
-            if (eff.isExplicit && eff.teacherId && candidateTeacherIds.has(eff.teacherId)) {
-              validSubjIds.add(subId);
-            }
-          });
-
-          // Priority 2: Fallback to schedule records ONLY when active period assignments exist AND no explicit/placeholder record exists for the pair
-          if (hasActivePeriodAssignments) {
-            scheds
-              .filter((s) => {
-                const tid = cleanAssignedTeacherId(s.teacherId);
-                return tid !== "" && candidateTeacherIds.has(tid);
-              })
-              .forEach((s) => {
-                const sSubId = (s.subjectId || "").trim();
-                if (!sSubId) return;
-                const eff = resolveEffectiveTeacher(sSubId);
-                if (!eff.isExplicit) {
-                  validSubjIds.add(sSubId);
-                }
-              });
+        scheds.forEach((s) => {
+          if (s.subjectId) validSubjIds.add(s.subjectId.trim());
+        });
+        periodPointers.forEach((p) => {
+          if ((p.classId || "").trim() === normSelectedClassId && p.subjectId && p.isActive !== false) {
+            validSubjIds.add(p.subjectId.trim());
           }
-        } else {
-          scheds.forEach((s) => {
-            if (s.subjectId) validSubjIds.add(s.subjectId.trim());
-          });
-          periodPointers.forEach((p) => {
-            if ((p.classId || "").trim() === normSelectedClassId && p.subjectId && p.isActive !== false) {
-              validSubjIds.add(p.subjectId.trim());
-            }
-          });
-          periodAssignments.forEach((a) => {
-            if ((a.classId || "").trim() === normSelectedClassId && a.subjectId && a.isActive !== false) {
-              validSubjIds.add(a.subjectId.trim());
-            }
-          });
-        }
+        });
+        periodAssignments.forEach((a) => {
+          if ((a.classId || "").trim() === normSelectedClassId && a.subjectId && a.isActive !== false) {
+            validSubjIds.add(a.subjectId.trim());
+          }
+        });
 
         const filtered = reportableSubjects.filter((s) => s.id && validSubjIds.has(s.id.trim()));
-        const finalSubjs = isTeacherRole ? filtered : (filtered.length > 0 ? filtered : reportableSubjects);
+        const finalSubjs = filtered.length > 0 ? filtered : reportableSubjects;
         if (cancelled) return;
         setSubjectAssignedTeacherMap(teacherMapForClass);
         setSubjects(finalSubjs);
@@ -521,7 +640,7 @@ export default function ERaporTeacherInput() {
     return () => {
       cancelled = true;
     };
-  }, [selectedClassId, selectedAcademicYearId, selectedSemesterId, isTeacherRole, candidateTeacherIds, reloadNonce]);
+  }, [selectedClassId, selectedAcademicYearId, selectedSemesterId, isTeacherRole, teacherScopePeriodKey, teacherSubjectsByClassMap, taughtSubjectsByClassMap, subjectAssignedTeacherByClassMap, canonicalTeacherId, reloadNonce]);
 
   // 4. Fetch Grid Data based on Mode and Selection
   useEffect(() => {
@@ -664,43 +783,39 @@ export default function ERaporTeacherInput() {
             let loadedTps: ERaporTp[] = [];
             let loadedAssessments: ERaporAssessment[] = [];
 
-            try {
-              [loadedTps, loadedAssessments] = await Promise.all([
-                eRaporService.syncTpsFromProtaPromes(
-                  selectedAcademicYearId,
-                  selectedSemesterId,
-                  gradeLevel,
-                  selectedSubjectId,
-                  subjectName,
-                  user?.name || "Guru",
-                  selectedClassId
-                ),
-                eRaporService.getAssessmentsForClassSubject(
-                  selectedAcademicYearId,
-                  selectedSemesterId,
-                  selectedClassId,
-                  selectedSubjectId,
-                  loadedStudentIds
-                )
-              ]);
-            } catch (err: any) {
-              console.warn("Parallel fetch error in assessment grid, falling back to safe individual fetch:", err);
-              try {
-                loadedAssessments = await eRaporService.getAssessmentsForClassSubject(
-                  selectedAcademicYearId,
-                  selectedSemesterId,
-                  selectedClassId,
-                  selectedSubjectId,
-                  loadedStudentIds
-                );
-              } catch (assessErr: any) {
-                console.error("Failed to load assessments:", assessErr);
-                const errMsg = assessErr?.message || "Gagal memuat data nilai mata pelajaran dari Firestore.";
-                setGridLoadError(errMsg);
-                setAssessmentsMap(new Map());
-                toast(errMsg, "error");
-                return;
-              }
+            const [tpsResult, assessmentsResult] = await Promise.allSettled([
+              eRaporService.syncTpsFromProtaPromes(
+                selectedAcademicYearId,
+                selectedSemesterId,
+                gradeLevel,
+                selectedSubjectId,
+                subjectName,
+                user?.name || "Guru",
+                selectedClassId
+              ),
+              eRaporService.getAssessmentsForClassSubject(
+                selectedAcademicYearId,
+                selectedSemesterId,
+                selectedClassId,
+                selectedSubjectId,
+                loadedStudentIds
+              )
+            ]);
+
+            if (assessmentsResult.status === "rejected") {
+              const assessErr: any = assessmentsResult.reason;
+              const errMsg = assessErr?.message || "Gagal memuat data nilai mata pelajaran dari Firestore.";
+              setGridLoadError(errMsg);
+              setAssessmentsMap(new Map());
+              toast(errMsg, "error");
+              return;
+            }
+            loadedAssessments = assessmentsResult.value;
+
+            if (tpsResult.status === "fulfilled") {
+              loadedTps = tpsResult.value;
+            } else {
+              console.warn("TP sync failed, falling back to existing TPs:", tpsResult.reason);
               try {
                 loadedTps = await eRaporService.getTps(
                   selectedAcademicYearId,
@@ -709,7 +824,7 @@ export default function ERaporTeacherInput() {
                   selectedSubjectId
                 );
               } catch (tpErr) {
-                console.error("Failed to load TPs:", tpErr);
+                console.warn("Failed to load fallback TPs:", tpErr);
               }
               if (loadedTps.length === 0) {
                 loadedTps = [
@@ -895,7 +1010,8 @@ export default function ERaporTeacherInput() {
         user?.name || "Guru",
         {
           actorUid: user?.uid || "",
-          actorRole: activeRole || user?.role || ""
+          actorRole: activeRole || user?.role || "",
+          isHomeroomInput: isHomeroomNonPengampuMode
         }
       );
 
@@ -927,7 +1043,8 @@ export default function ERaporTeacherInput() {
             user?.name || "Guru",
             {
               actorUid: user?.uid || "",
-              actorRole: activeRole || user?.role || ""
+              actorRole: activeRole || user?.role || "",
+              isHomeroomInput: isHomeroomNonPengampuMode
             }
           );
           toast("Skema Penilaian Pondok dan nilai akhir siswa berhasil diperbarui!", "success");
@@ -1192,7 +1309,8 @@ export default function ERaporTeacherInput() {
     try {
       const actorMeta = {
         actorUid: user?.uid || "",
-        actorRole: activeRole || user?.role || ""
+        actorRole: activeRole || user?.role || "",
+        isHomeroomInput: isHomeroomNonPengampuMode
       };
       if (inputMode === "MAPEL") {
         if (isPondokSubject) {
@@ -1438,7 +1556,20 @@ export default function ERaporTeacherInput() {
           <div className="text-xs">
             <span className="font-bold">Akses Terbatas: Bukan Guru Pengampu Aktif</span>
             <p className="text-rose-700 dark:text-rose-300">
-              Anda tidak terdaftar sebagai guru pengampu aktif untuk mata pelajaran ini pada penugasan guru (teacher_assignments). Halaman ini ditampilkan dalam mode hanya-baca (Read-Only).
+              Anda tidak terdaftar sebagai guru pengampu aktif atau Wali Kelas pada kelas ini. Halaman ini ditampilkan dalam mode hanya-baca (Read-Only).
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Homeroom Class-Wide Input Context Banner */}
+      {!masterLoadError && !classesLoadError && !subjectsLoadError && isHomeroomNonPengampuMode && (
+        <div className="bg-indigo-500/10 border border-indigo-500/30 text-indigo-900 dark:text-indigo-200 p-4 rounded-xl flex items-center gap-3">
+          <Info className="w-5 h-5 text-indigo-600 dark:text-indigo-400 flex-shrink-0" />
+          <div className="text-xs">
+            <span className="font-bold">Mode Input Wali Kelas — Kelas {targetClass?.name || "-"}</span>
+            <p className="text-indigo-700 dark:text-indigo-300">
+              Anda membuka mata pelajaran ini atas hak akses Wali Kelas. Penginputan atau perbaikan nilai tetap menjaga identitas Guru Pengampu asli dan mencatat akun Anda sebagai pengubah.
             </p>
           </div>
         </div>
@@ -1553,7 +1684,7 @@ export default function ERaporTeacherInput() {
           >
             {classes.map((c) => (
               <option key={c.id} value={c.id}>
-                Kelas {c.name}
+                Kelas {c.name}{isTeacherRole && c.id && homeroomClassIds.has(c.id) ? " (Wali Kelas)" : ""}
               </option>
             ))}
           </select>
@@ -1650,12 +1781,20 @@ export default function ERaporTeacherInput() {
             </p>
           </div>
         ) : gridLoadError && inputMode === "MAPEL" ? (
-          <div className="p-12 text-center text-rose-600 dark:text-rose-400 space-y-2">
-            <AlertTriangle className="w-8 h-8 mx-auto text-rose-500 mb-2" />
+          <div className="p-12 text-center text-rose-600 dark:text-rose-400 space-y-3">
+            <AlertTriangle className="w-8 h-8 mx-auto text-rose-500" />
             <p className="text-sm font-semibold">Tidak Dapat Membuka Lembar Nilai</p>
-            <p className="text-xs text-rose-500/90 dark:text-rose-300/80 max-w-md mx-auto">
+            <p className="text-xs text-rose-500/90 dark:text-rose-300/80 max-w-lg mx-auto">
               {gridLoadError}
             </p>
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded-lg transition-all"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Muat Ulang
+            </button>
           </div>
         ) : inputMode === "MAPEL" && isTeacherRole && classes.length === 0 ? (
           <div className="p-12 text-center text-slate-500 dark:text-zinc-400 space-y-2">

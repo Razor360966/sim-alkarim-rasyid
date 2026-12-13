@@ -3,6 +3,7 @@ import {
   doc, 
   getDoc,
   getDocs, 
+  setDoc,
   updateDoc, 
   query, 
   where,
@@ -14,6 +15,7 @@ import { db, handleFirestoreError, OperationType } from "../firebase/config";
 import {
   TeacherAssignment,
   ActiveTeacherAssignmentPointer,
+  ActiveSubjectTeachersPointer,
   CurriculumMatrix,
   Class
 } from "../types";
@@ -22,14 +24,16 @@ import { normalizeGradeLevel } from "../utils/gradeLevelHelper";
 import {
   sanitizeDocIdPart,
   buildAssignmentDocId,
+  buildSubjectTeachersDocId,
   buildVersionedAssignmentDocId
 } from "../utils/docIdHelper";
 import { formatFirestoreErrorMessage } from "../utils/firestoreError";
 
-export { sanitizeDocIdPart, buildAssignmentDocId, buildVersionedAssignmentDocId };
+export { sanitizeDocIdPart, buildAssignmentDocId, buildSubjectTeachersDocId, buildVersionedAssignmentDocId };
 
 const COLLECTION_NAME = "teacher_assignments";
 export const ACTIVE_COLLECTION_NAME = "active_teacher_assignments";
+export const ACTIVE_SUBJECT_TEACHERS_COLLECTION = "active_subject_teachers";
 
 /**
  * Helper to get today's date in YYYY-MM-DD format in Asia/Jakarta (WIB, UTC+7),
@@ -215,6 +219,171 @@ export function computeActiveAssignmentPointer(
   };
 }
 
+export interface TeacherDirectoryEntry {
+  id: string;
+  teacherId?: string;
+  userId?: string;
+  email?: string;
+  isDeleted?: boolean;
+}
+
+function isWindowActiveForDate(
+  effectiveFrom: string | null | undefined,
+  effectiveUntil: string | null | undefined,
+  todayStr: string
+): boolean {
+  const fromOk = !effectiveFrom || effectiveFrom.trim() === "" || todayStr >= effectiveFrom.trim();
+  const untilOk = !effectiveUntil || effectiveUntil.trim() === "" || todayStr <= effectiveUntil.trim();
+  return fromOk && untilOk;
+}
+
+/**
+ * Computes the deterministic active_subject_teachers pointer document
+ * for a single (academicYearId, semesterId, subjectId) across all classes (VII-IX).
+ * Enables subject-scoped (non-class-restricted) Input Nilai authorization in Firestore Security Rules.
+ */
+export function computeActiveSubjectTeachersPointer(
+  assignmentsForSubject: TeacherAssignment[],
+  todayStr: string = getTodayDateString(),
+  updatedBy: string = "system",
+  teacherDirectory: TeacherDirectoryEntry[] = []
+): ActiveSubjectTeachersPointer | null {
+  if (!assignmentsForSubject || assignmentsForSubject.length === 0) return null;
+
+  const sample = assignmentsForSubject.find(
+    (a) => a.academicYearId && a.semesterId && a.subjectId
+  );
+  if (!sample) return null;
+
+  const academicYearId = (sample.academicYearId || "").trim();
+  const semesterId = (sample.semesterId || "").trim();
+  const subjectId = (sample.subjectId || "").trim();
+  if (!academicYearId || !semesterId || !subjectId) return null;
+
+  const docId = buildSubjectTeachersDocId(academicYearId, semesterId, subjectId);
+  const now = new Date().toISOString();
+
+  const byClass = new Map<string, TeacherAssignment[]>();
+  let subjectName = "";
+  for (const a of assignmentsForSubject) {
+    if (!subjectName && a.subjectName) subjectName = a.subjectName;
+    const clsId = (a.classId || "").trim();
+    if (!clsId) continue;
+    const list = byClass.get(clsId) || [];
+    list.push(a);
+    byClass.set(clsId, list);
+  }
+
+  const rawTeacherIds = new Set<string>();
+  const activeClassIds = new Set<string>();
+
+  byClass.forEach((group, clsId) => {
+    const ptr = computeActiveAssignmentPointer(group, todayStr, updatedBy);
+    if (!ptr || ptr.isActive === false) return;
+
+    const primaryTid = (ptr.teacherId || "").trim();
+    if (
+      primaryTid &&
+      primaryTid !== "Belum Ditentukan" &&
+      isWindowActiveForDate(ptr.effectiveFrom, ptr.effectiveUntil, todayStr)
+    ) {
+      rawTeacherIds.add(primaryTid);
+      activeClassIds.add(clsId);
+    }
+
+    const pendingTid = (ptr.pendingTeacherId || "").trim();
+    if (
+      pendingTid &&
+      pendingTid !== "Belum Ditentukan" &&
+      isWindowActiveForDate(ptr.pendingEffectiveFrom, ptr.pendingEffectiveUntil, todayStr)
+    ) {
+      rawTeacherIds.add(pendingTid);
+      activeClassIds.add(clsId);
+    }
+  });
+
+  const teacherIds = new Set<string>(rawTeacherIds);
+  const teacherUserIds = new Set<string>();
+  const teacherEmails = new Set<string>();
+
+  if (teacherDirectory.length > 0 && rawTeacherIds.size > 0) {
+    const activeTeachers = teacherDirectory.filter((t) => t.isDeleted !== true);
+    rawTeacherIds.forEach((tid) => {
+      const matched = activeTeachers.find((t) => {
+        const docKey = (t.id || "").trim();
+        const codeKey = (t.teacherId || "").trim();
+        const uidKey = (t.userId || "").trim();
+        return docKey === tid || (codeKey !== "" && codeKey === tid) || (uidKey !== "" && uidKey === tid);
+      });
+      if (matched) {
+        if (matched.id && matched.id.trim()) teacherIds.add(matched.id.trim());
+        if (matched.teacherId && matched.teacherId.trim()) teacherIds.add(matched.teacherId.trim());
+        if (matched.userId && matched.userId.trim()) teacherUserIds.add(matched.userId.trim());
+        if (matched.email && matched.email.trim()) teacherEmails.add(matched.email.trim().toLowerCase());
+      }
+    });
+  }
+
+  const sortedTeacherIds = Array.from(teacherIds).sort();
+  const sortedTeacherUserIds = Array.from(teacherUserIds).sort();
+  const sortedTeacherEmails = Array.from(teacherEmails).sort();
+  const sortedClassIds = Array.from(activeClassIds).sort();
+
+  return {
+    id: docId,
+    academicYearId,
+    semesterId,
+    subjectId,
+    subjectName,
+    teacherIds: sortedTeacherIds,
+    teacherUserIds: sortedTeacherUserIds,
+    teacherEmails: sortedTeacherEmails,
+    classIds: sortedClassIds,
+    isActive: sortedTeacherIds.length > 0,
+    updatedAt: now,
+    updatedBy
+  };
+}
+
+async function loadTeacherDirectorySafe(): Promise<TeacherDirectoryEntry[]> {
+  try {
+    const snap = await getDocs(collection(db, "teachers"));
+    const entries: TeacherDirectoryEntry[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as any;
+      entries.push({
+        id: d.id,
+        teacherId: typeof data.teacherId === "string" ? data.teacherId : "",
+        userId: typeof data.userId === "string" ? data.userId : "",
+        email: typeof data.email === "string" ? data.email : "",
+        isDeleted: data.isDeleted === true
+      });
+    });
+    return entries;
+  } catch {
+    return [];
+  }
+}
+
+async function writeSubjectTeachersPointerSafe(
+  assignmentsForSubject: TeacherAssignment[],
+  userId: string
+): Promise<void> {
+  try {
+    const teacherDirectory = await loadTeacherDirectorySafe();
+    const subjectPtr = computeActiveSubjectTeachersPointer(
+      assignmentsForSubject,
+      getTodayDateString(),
+      userId,
+      teacherDirectory
+    );
+    if (!subjectPtr) return;
+    await setDoc(doc(db, ACTIVE_SUBJECT_TEACHERS_COLLECTION, subjectPtr.id), subjectPtr, { merge: true });
+  } catch (err) {
+    console.warn("[teacherAssignmentService] Non-fatal warning syncing active_subject_teachers pointer:", err);
+  }
+}
+
 export interface TransitionTeacherAssignmentParams {
   academicYearId: string;
   semesterId: string;
@@ -312,6 +481,11 @@ export const teacherAssignmentService = {
         batch.set(pointerRef, pointer, { merge: true });
       }
       await batch.commit();
+
+      const subjectAssignments = periodAssignments
+        .filter((a) => a.subjectId === subjectId && a.id !== docId)
+        .concat(assignmentPayload);
+      await writeSubjectTeachersPointerSafe(subjectAssignments, userId);
 
       await logActivity(
         userId,
@@ -424,6 +598,34 @@ export const teacherAssignmentService = {
           "memuat penugasan guru aktif periode ini (active_teacher_assignments)"
         )
       );
+    }
+  },
+
+  /**
+   * Get deterministic active_subject_teachers pointers by academic period.
+   * Gracefully returns [] if collection rules are not yet published on external Firestore.
+   */
+  async getActiveSubjectTeachersPointersByPeriod(
+    academicYearId: string,
+    semesterId: string
+  ): Promise<ActiveSubjectTeachersPointer[]> {
+    if (!academicYearId || !semesterId) return [];
+    const colRef = collection(db, ACTIVE_SUBJECT_TEACHERS_COLLECTION);
+    try {
+      const q = query(
+        colRef,
+        where("academicYearId", "==", academicYearId),
+        where("semesterId", "==", semesterId)
+      );
+      const snapshot = await getDocs(q);
+      const items: ActiveSubjectTeachersPointer[] = [];
+      snapshot.forEach((d) => {
+        items.push({ id: d.id, ...(d.data() as any) });
+      });
+      return items;
+    } catch (error) {
+      console.warn("Could not load active_subject_teachers pointers by period:", error);
+      return [];
     }
   },
 
@@ -542,6 +744,13 @@ export const teacherAssignmentService = {
           batch.set(doc(db, ACTIVE_COLLECTION_NAME, pointer.id), pointer, { merge: true });
         }
         await batch.commit();
+
+        if (mergedTarget.subjectId) {
+          const subjectAssignments = periodAssignments
+            .filter((a) => a.subjectId === mergedTarget.subjectId && a.id !== id)
+            .concat(mergedTarget);
+          await writeSubjectTeachersPointerSafe(subjectAssignments, userId);
+        }
       } else {
         await updateDoc(docRef, updatePayload);
       }
@@ -608,6 +817,13 @@ export const teacherAssignmentService = {
           batch.set(doc(db, ACTIVE_COLLECTION_NAME, pointer.id), pointer, { merge: true });
         }
         await batch.commit();
+
+        if (deactivatedTarget.subjectId) {
+          const subjectAssignments = periodAssignments
+            .filter((a) => a.subjectId === deactivatedTarget.subjectId && a.id !== id)
+            .concat(deactivatedTarget);
+          await writeSubjectTeachersPointerSafe(subjectAssignments, userId);
+        }
       } else {
         await updateDoc(docRef, {
           isActive: false,
@@ -773,6 +989,16 @@ export const teacherAssignmentService = {
     }
 
     await batch.commit();
+
+    const updatedSubjectAssignments: TeacherAssignment[] = periodAssignments
+      .filter((a) => a.subjectId === subjectId)
+      .map((a) =>
+        activeCovering && a.id === activeCovering.id
+          ? { ...a, effectiveUntil: previousDay, updatedAt: now, updatedBy: userId }
+          : a
+      )
+      .concat(newAssignment);
+    await writeSubjectTeachersPointerSafe(updatedSubjectAssignments, userId);
 
     await logActivity(
       userId,
@@ -1425,6 +1651,61 @@ export const teacherAssignmentService = {
         batch.set(doc(db, ACTIVE_COLLECTION_NAME, ptr.id), ptr, { merge: true });
       }
       await batch.commit();
+    }
+
+    // Secondary non-blocking backfill for subject-scoped cross-class pointers (active_subject_teachers)
+    try {
+      const [teacherDirectory, existingSubPtrs] = await Promise.all([
+        loadTeacherDirectorySafe(),
+        this.getActiveSubjectTeachersPointersByPeriod(academicYearId, semesterId)
+      ]);
+      const existingSubPtrMap = new Map<string, ActiveSubjectTeachersPointer>();
+      existingSubPtrs.forEach((p) => {
+        existingSubPtrMap.set(p.id, p);
+      });
+
+      const groupedBySubject = new Map<string, TeacherAssignment[]>();
+      for (const a of periodAssignments) {
+        if (!a.academicYearId || !a.semesterId || !a.subjectId) continue;
+        const subKey = buildSubjectTeachersDocId(a.academicYearId, a.semesterId, a.subjectId);
+        const list = groupedBySubject.get(subKey) || [];
+        list.push(a);
+        groupedBySubject.set(subKey, list);
+      }
+
+      const subPtrsToWrite: ActiveSubjectTeachersPointer[] = [];
+      const arraysEqual = (a?: string[], b?: string[]) => {
+        const left = a || [];
+        const right = b || [];
+        return left.length === right.length && left.every((v, idx) => v === right[idx]);
+      };
+
+      groupedBySubject.forEach((group, subDocId) => {
+        const computed = computeActiveSubjectTeachersPointer(group, todayStr, userId, teacherDirectory);
+        if (!computed) return;
+        const existing = existingSubPtrMap.get(subDocId);
+        const isIdentical =
+          existing &&
+          Boolean(existing.isActive) === Boolean(computed.isActive) &&
+          arraysEqual(existing.teacherIds, computed.teacherIds) &&
+          arraysEqual(existing.teacherUserIds, computed.teacherUserIds) &&
+          arraysEqual(existing.teacherEmails, computed.teacherEmails) &&
+          arraysEqual(existing.classIds, computed.classIds);
+        if (!isIdentical) {
+          subPtrsToWrite.push(computed);
+        }
+      });
+
+      for (let i = 0; i < subPtrsToWrite.length; i += CHUNK_SIZE) {
+        const chunk = subPtrsToWrite.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const ptr of chunk) {
+          batch.set(doc(db, ACTIVE_SUBJECT_TEACHERS_COLLECTION, ptr.id), ptr, { merge: true });
+        }
+        await batch.commit();
+      }
+    } catch (subSyncErr) {
+      console.warn("[teacherAssignmentService] Non-fatal warning backfilling active_subject_teachers:", subSyncErr);
     }
 
     return { syncedCount: toWrite.length, skippedCount };

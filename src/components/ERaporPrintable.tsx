@@ -11,8 +11,10 @@ import {
 import { normalizeSemesterLabel } from "../utils/gradeLevelHelper";
 import {
   formatRaporNipNiy,
+  formatReportPlaceAndDate,
   resolveHomeroomSignatoryForClass,
-  resolveReportDateString
+  resolveReportDateString,
+  resolveReportPlaceName
 } from "../utils/raporPrintConfigHelper";
 import { safeBiodataString } from "../utils/studentBiodata.utils";
 import { applySubjectOrder } from "../utils/subjectOrderHelper";
@@ -132,6 +134,7 @@ export interface ResolvedERaporSheetModel {
   homeroomTeacherName: string;
   homeroomNipNiy: string;
   homeroomSignatureUrl: string;
+  reportPlace: string;
   printDate: string;
   hasCustomUmumOrder: boolean;
   effectiveUmum: SubjectWithScore[];
@@ -246,6 +249,7 @@ export function resolveERaporSheetModel(
     homeroomTeacherName,
     homeroomTeacherNiy: payload.homeroomTeacherNiy
   });
+  const reportPlace = resolveReportPlaceName(identity);
   const printDate = resolveReportDateString({
     reportType,
     printConfig,
@@ -312,6 +316,7 @@ export function resolveERaporSheetModel(
     homeroomTeacherName: homeroomSignatory.homeroomTeacherName,
     homeroomNipNiy: homeroomSignatory.homeroomNipNiy,
     homeroomSignatureUrl: homeroomSignatory.homeroomSignatureUrl,
+    reportPlace,
     printDate,
     hasCustomUmumOrder,
     effectiveUmum,
@@ -454,6 +459,7 @@ export const ERaporReportSheet: React.FC<ERaporReportSheetProps> = (props) => {
     homeroomTeacherName,
     homeroomNipNiy,
     homeroomSignatureUrl,
+    reportPlace,
     printDate,
     effectiveUmum,
     groupA,
@@ -467,6 +473,8 @@ export const ERaporReportSheet: React.FC<ERaporReportSheetProps> = (props) => {
     worshipText,
     attitudeText
   } = model;
+
+  const placeAndDateText = formatReportPlaceAndDate(reportPlace, printDate);
 
   const previewMaxWidthClass =
     model.paper.orientation === "landscape" ? "max-w-[1123px]" : "max-w-[794px]";
@@ -738,7 +746,7 @@ export const ERaporReportSheet: React.FC<ERaporReportSheetProps> = (props) => {
             </div>
 
             <div>
-              <p>{printDate ? `Solok, ${printDate}` : "Solok,"}</p>
+              <p>{placeAndDateText || "\u00A0"}</p>
               <p className="font-semibold mb-1.5">Wali Kelas {resolvedClassName}</p>
               {homeroomSignatureUrl ? (
                 <div className="h-12 flex items-center justify-center my-0.5">
@@ -932,11 +940,11 @@ export const ERaporReportSheet: React.FC<ERaporReportSheetProps> = (props) => {
 
           {/* C. TANDA TANGAN RAPOR PONDOK (3 KOLOM SEJAJAR: ORANG TUA, KEPALA MADRASAH, PIMPINAN PONDOK) */}
           <div className="pt-3 border-t border-slate-300 rapor-keep-together print:break-inside-avoid">
-            {printDate && (
+            {printDate && placeAndDateText && (
               <div className="grid grid-cols-3 gap-3 text-center text-xs font-sans mb-0.5">
                 <div></div>
                 <div></div>
-                <p>Solok, {printDate}</p>
+                <p>{placeAndDateText}</p>
               </div>
             )}
             <div className="grid grid-cols-3 gap-3 text-center text-xs font-sans">

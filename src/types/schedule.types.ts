@@ -44,6 +44,21 @@ export interface ActiveTeacherAssignmentPointer {
   updatedBy?: string;
 }
 
+export interface ActiveSubjectTeachersPointer {
+  id: string;
+  academicYearId: string;
+  semesterId: string;
+  subjectId: string;
+  subjectName?: string;
+  teacherIds: string[];
+  teacherUserIds?: string[];
+  teacherEmails?: string[];
+  classIds?: string[];
+  isActive: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 export interface Schedule {
   id?: string; // Firestore Document ID
   academicYearId: string;

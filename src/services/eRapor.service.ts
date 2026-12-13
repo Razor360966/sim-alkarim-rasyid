@@ -1046,7 +1046,7 @@ export const eRaporService = {
     currentUserId: string,
     currentUserName: string,
     settings: ERaporSettingsConfig,
-    actorMeta?: { actorUid?: string; actorRole?: string }
+    actorMeta?: { actorUid?: string; actorRole?: string; isHomeroomInput?: boolean }
   ): Promise<void> {
     if (!assessments || assessments.length === 0) return;
 
@@ -1143,7 +1143,7 @@ export const eRaporService = {
       const resolvedTeacherId =
         rawItemTeacherId !== undefined
           ? rawItemTeacherId
-          : isPrivilegedActor
+          : isPrivilegedActor || Boolean(actorMeta?.isHomeroomInput)
           ? ""
           : currentUserId;
 
@@ -1191,7 +1191,7 @@ export const eRaporService = {
       console.error("Error saving Umum assessments:", error);
       if (isPermissionDeniedError(error)) {
         throw new Error(
-          "Akses ditolak (Missing or insufficient permissions) saat menyimpan nilai mata pelajaran. Pastikan akun Anda ditugaskan sebagai guru pengampu aktif pada kelas dan periode ini serta rapor belum dikunci."
+          "Akses ditolak (Missing or insufficient permissions) saat menyimpan nilai mata pelajaran. Pastikan akun Anda ditugaskan sebagai guru pengampu aktif pada kelas dan periode ini atau Wali Kelas aktif pada kelas tersebut serta rapor belum dikunci."
         );
       }
       throw error instanceof Error ? error : new Error("Gagal menyimpan nilai mata pelajaran.");
@@ -1247,7 +1247,7 @@ export const eRaporService = {
     schemeData: Omit<ERaporPondokScheme, "id" | "createdAt" | "updatedAt"> & { id?: string },
     _currentUserId: string = "system",
     currentUserName: string = "Guru",
-    actorMeta?: { actorUid?: string; actorRole?: string }
+    actorMeta?: { actorUid?: string; actorRole?: string; isHomeroomInput?: boolean }
   ): Promise<ERaporPondokScheme> {
     validatePondokScheme(schemeData);
 
@@ -1473,7 +1473,7 @@ export const eRaporService = {
     assessments: Partial<ERaporPondokAssessment>[],
     currentUserId: string,
     currentUserName: string,
-    actorMeta?: { actorUid?: string; actorRole?: string }
+    actorMeta?: { actorUid?: string; actorRole?: string; isHomeroomInput?: boolean }
   ): Promise<void> {
     if (!assessments || assessments.length === 0) return;
 
@@ -1563,7 +1563,7 @@ export const eRaporService = {
       const resolvedTeacherId =
         rawItemTeacherId !== undefined
           ? rawItemTeacherId
-          : isPrivilegedActor
+          : isPrivilegedActor || Boolean(actorMeta?.isHomeroomInput)
           ? ""
           : currentUserId;
 
@@ -1616,7 +1616,7 @@ export const eRaporService = {
       console.error("Error saving Pondok assessments:", error);
       if (isPermissionDeniedError(error)) {
         throw new Error(
-          "Akses ditolak (Missing or insufficient permissions) saat menyimpan nilai Pondok. Pastikan akun Anda ditugaskan sebagai guru pengampu aktif pada kelas dan periode ini serta rapor belum dikunci."
+          "Akses ditolak (Missing or insufficient permissions) saat menyimpan nilai Pondok. Pastikan akun Anda ditugaskan sebagai guru pengampu aktif pada kelas dan periode ini atau Wali Kelas aktif pada kelas tersebut serta rapor belum dikunci."
         );
       }
       throw error instanceof Error ? error : new Error("Gagal menyimpan nilai Pondok.");

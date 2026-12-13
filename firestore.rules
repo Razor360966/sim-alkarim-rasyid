@@ -40,8 +40,10 @@ service cloud.firestore {
 
     function isUserDocActive() {
       let u = getUserData();
+      let st = u.get('status', 'Aktif');
       return u.get('isDeleted', false) != true &&
-        u.get('status', 'Aktif') in ['Aktif', 'aktif'];
+        st is string &&
+        st.trim().lower() == 'aktif';
     }
 
     function getCanonicalUserTeacherId() {
@@ -69,36 +71,39 @@ service cloud.firestore {
     }
 
     function isAdminOrOperator() {
+      let rawRole = (hasUserDoc() && getUserData().get('role', '') is string) ? getUserData().get('role', '') : '';
+      let normRole = rawRole.lower().trim().replace('_', ' ').replace('-', ' ');
       return isAuthenticated() && (
         isSuperAdmin() ||
         (hasUserDoc() && isUserDocActive() && (
-          getUserRole() in [
-            'admin', 'Admin', 'ADMIN',
-            'operator', 'Operator', 'OPERATOR',
-            'kepala sekolah', 'Kepala Sekolah', 'KEPALA SEKOLAH', 'kepala_sekolah',
-            'wakil kepala sekolah', 'Wakil Kepala Sekolah', 'WAKIL KEPALA SEKOLAH', 'wakil_kepala_sekolah',
-            'wakakur', 'Wakakur', 'WAKAKUR',
-            'waka kurikulum', 'Waka Kurikulum', 'WAKA KURIKULUM', 'waka_kurikulum',
-            'wakakurikulum', 'Wakakurikulum', 'WAKAKURIKULUM',
-            'kurikulum', 'Kurikulum', 'KURIKULUM',
-            'wakasis', 'Wakasis', 'wakasarpras', 'Wakasarpras',
-            'tata usaha', 'Tata Usaha', 'tata_usaha',
-            'ketua yayasan', 'Ketua Yayasan', 'ketua_yayasan',
-            'pimpinan', 'Pimpinan', 'yayasan'
+          normRole in [
+            'admin', 'superadmin', 'super admin', 'admin sekolah', 'admin simak',
+            'operator', 'operator sekolah', 'operator simak',
+            'kepala sekolah', 'kepala madrasah',
+            'wakil kepala sekolah',
+            'wakakur', 'waka kurikulum', 'wakakurikulum', 'kurikulum',
+            'wakasis', 'waka kesiswaan', 'wakil kesiswaan', 'kesiswaan',
+            'wakasarpras', 'waka sarpras',
+            'tata usaha',
+            'ketua yayasan', 'pimpinan', 'pimpinan pondok', 'yayasan'
           ] ||
           getUserRoles().hasAny([
             'admin', 'Admin', 'ADMIN',
-            'operator', 'Operator', 'OPERATOR',
-            'kepala sekolah', 'Kepala Sekolah', 'KEPALA SEKOLAH', 'kepala_sekolah',
+            'superadmin', 'Superadmin', 'SUPERADMIN', 'super admin', 'Super Admin', 'SUPER ADMIN', 'super_admin',
+            'admin sekolah', 'Admin Sekolah', 'admin simak', 'Admin SIMAK',
+            'operator', 'Operator', 'OPERATOR', 'operator sekolah', 'Operator Sekolah', 'operator simak', 'Operator SIMAK',
+            'kepala sekolah', 'Kepala Sekolah', 'KEPALA SEKOLAH', 'kepala_sekolah', 'kepala madrasah', 'Kepala Madrasah',
             'wakil kepala sekolah', 'Wakil Kepala Sekolah', 'WAKIL KEPALA SEKOLAH', 'wakil_kepala_sekolah',
             'wakakur', 'Wakakur', 'WAKAKUR',
             'waka kurikulum', 'Waka Kurikulum', 'WAKA KURIKULUM', 'waka_kurikulum',
             'wakakurikulum', 'Wakakurikulum', 'WAKAKURIKULUM',
             'kurikulum', 'Kurikulum', 'KURIKULUM',
-            'wakasis', 'Wakasis', 'wakasarpras', 'Wakasarpras',
+            'wakasis', 'Wakasis', 'WAKASIS', 'waka kesiswaan', 'Waka Kesiswaan', 'WAKA KESISWAAN', 'waka_kesiswaan',
+            'wakil kesiswaan', 'Wakil Kesiswaan', 'kesiswaan', 'Kesiswaan', 'KESISWAAN',
+            'wakasarpras', 'Wakasarpras', 'waka sarpras', 'Waka Sarpras', 'waka_sarpras',
             'tata usaha', 'Tata Usaha', 'tata_usaha',
             'ketua yayasan', 'Ketua Yayasan', 'ketua_yayasan',
-            'pimpinan', 'Pimpinan', 'yayasan'
+            'pimpinan', 'Pimpinan', 'PIMPINAN', 'pimpinan pondok', 'Pimpinan Pondok', 'pimpinan_pondok', 'yayasan'
           ])
         ))
       );
@@ -236,14 +241,38 @@ service cloud.firestore {
       );
     }
 
-    function isTeacherEmailMatch(teacherDocId) {
+    function matchesTeacherDocCode(teacherDocId, targetCode) {
       return teacherDocId is string &&
         teacherDocId.size() > 0 &&
         teacherDocId.matches('^[^/]+$') &&
-        exists(/databases/$(database)/documents/teachers/$(teacherDocId)) && (
-          get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('userId', '') == request.auth.uid ||
+        exists(/databases/$(database)/documents/teachers/$(teacherDocId)) &&
+        get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('isDeleted', false) != true &&
+        get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('teacherId', '') is string &&
+        get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('teacherId', '').trim() == targetCode;
+    }
+
+    function isTeacherEmailMatch(teacherDocId) {
+      let tid = getCanonicalUserTeacherId();
+      return teacherDocId is string &&
+        teacherDocId.size() > 0 &&
+        teacherDocId.matches('^[^/]+$') &&
+        exists(/databases/$(database)/documents/teachers/$(teacherDocId)) &&
+        get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('isDeleted', false) != true && (
           (
-            getUserTeacherId() == '' &&
+            get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('userId', '') is string &&
+            get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('userId', '').trim() == request.auth.uid
+          ) ||
+          (
+            tid != '' &&
+            get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('teacherId', '') is string &&
+            get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('teacherId', '').trim() == tid
+          ) ||
+          (
+            (
+              tid == '' ||
+              !tid.matches('^[^/]+$') ||
+              !exists(/databases/$(database)/documents/teachers/$(tid))
+            ) &&
             'email' in request.auth.token &&
             request.auth.token.email is string &&
             get(/databases/$(database)/documents/teachers/$(teacherDocId)).data.get('email', '') is string &&
@@ -283,35 +312,50 @@ service cloud.firestore {
     }
 
     function isHomeroomOfClass(classId) {
+      let normClassId = (classId is string) ? classId.trim() : '';
       return isAuthenticated() &&
         (isSuperAdmin() || (hasUserDoc() && isUserDocActive())) &&
-        classId is string &&
-        classId.size() > 0 &&
-        classId.matches('^[^/]+$') &&
-        exists(/databases/$(database)/documents/classes/$(classId)) &&
-        isHomeroomMatched(classId);
+        normClassId.size() > 0 &&
+        normClassId.matches('^[^/]+$') &&
+        exists(/databases/$(database)/documents/classes/$(normClassId)) &&
+        isHomeroomMatched(normClassId);
     }
 
     function isUserDocGuru() {
       let u = getUserData();
-      let r = (u.get('role', '') is string) ? u.get('role', '').lower().trim() : '';
+      let rawRole = (u.get('role', '') is string) ? u.get('role', '').lower().trim() : '';
+      let r = rawRole.replace('_', ' ').replace('-', ' ');
       let rs = (u.get('roles', []) is list) ? u.get('roles', []) : [];
       return isUserDocActive() && (
         r in [
-          'guru', 'guru halaqoh', 'guru_halaqoh', 'musrif',
-          'wali kelas', 'wali_kelas', 'walikelas',
-          'guru mapel', 'guru_mapel', 'guru pondok', 'guru_pondok',
-          'guru kepesantrenan', 'guru_kepesantrenan', 'guru tahfidz', 'guru_tahfidz'
+          'guru', 'guru halaqoh', 'musrif', 'musyrif',
+          'wali kelas', 'walikelas',
+          'guru mapel', 'guru mata pelajaran',
+          'guru umum', 'guru agama', 'guru diniyah',
+          'guru pondok', 'guru kepesantrenan',
+          'guru tahfidz', 'guru tahsin', 'guru quran', 'guru al quran',
+          'guru kelas', 'guru bk',
+          'ustadz', 'ustadzah', 'asatidz', 'pengajar', 'pendidik'
         ] ||
         rs.hasAny([
           'guru', 'Guru', 'GURU',
-          'guru halaqoh', 'Guru Halaqoh', 'GURU HALAQOH', 'guru_halaqoh', 'GURU_HALAQOH',
-          'musrif', 'Musrif', 'MUSRIF',
-          'wali kelas', 'Wali Kelas', 'WALI KELAS', 'wali_kelas', 'WALI_KELAS', 'walikelas', 'Walikelas', 'WALIKELAS',
-          'guru mapel', 'Guru Mapel', 'GURU MAPEL', 'guru_mapel', 'GURU_MAPEL',
-          'guru pondok', 'Guru Pondok', 'GURU PONDOK', 'guru_pondok', 'GURU_PONDOK',
+          'guru halaqoh', 'Guru Halaqoh', 'GURU HALAQOH', 'guru_halaqoh', 'GURU_HALAQOH', 'guru-halaqoh',
+          'musrif', 'Musrif', 'MUSRIF', 'musyrif', 'Musyrif', 'MUSYRIF',
+          'wali kelas', 'Wali Kelas', 'WALI KELAS', 'wali_kelas', 'WALI_KELAS', 'wali-kelas', 'walikelas', 'Walikelas', 'WALIKELAS',
+          'guru mapel', 'Guru Mapel', 'GURU MAPEL', 'guru_mapel', 'GURU_MAPEL', 'guru-mapel',
+          'guru mata pelajaran', 'Guru Mata Pelajaran', 'GURU MATA PELAJARAN', 'guru_mata_pelajaran',
+          'guru umum', 'Guru Umum', 'GURU UMUM', 'guru_umum',
+          'guru agama', 'Guru Agama', 'GURU AGAMA', 'guru_agama',
+          'guru diniyah', 'Guru Diniyah', 'GURU DINIYAH', 'guru_diniyah',
+          'guru pondok', 'Guru Pondok', 'GURU PONDOK', 'guru_pondok', 'GURU_PONDOK', 'guru-pondok',
           'guru kepesantrenan', 'Guru Kepesantrenan', 'GURU KEPESANTRENAN', 'guru_kepesantrenan', 'GURU_KEPESANTRENAN',
-          'guru tahfidz', 'Guru Tahfidz', 'GURU TAHFIDZ', 'guru_tahfidz', 'GURU_TAHFIDZ'
+          'guru tahfidz', 'Guru Tahfidz', 'GURU TAHFIDZ', 'guru_tahfidz', 'GURU_TAHFIDZ',
+          'guru tahsin', 'Guru Tahsin', 'GURU TAHSIN', 'guru_tahsin',
+          'guru quran', 'Guru Quran', 'guru al-quran', 'Guru Al-Quran', 'guru al quran', 'Guru Al Quran',
+          'guru kelas', 'Guru Kelas', 'guru_kelas',
+          'guru bk', 'Guru BK', 'guru_bk',
+          'ustadz', 'Ustadz', 'USTADZ', 'ustadzah', 'Ustadzah', 'USTADZAH',
+          'asatidz', 'Asatidz', 'pengajar', 'Pengajar', 'pendidik', 'Pendidik'
         ]) ||
         (getCanonicalUserTeacherId() != '' && !(r in ['siswa', 'santri']))
       );
@@ -323,31 +367,39 @@ service cloud.firestore {
 
     function isUserDocPrivilegedRapor() {
       let u = getUserData();
-      let r = (u.get('role', '') is string) ? u.get('role', '').lower().trim() : '';
+      let rawRole = (u.get('role', '') is string) ? u.get('role', '').lower().trim() : '';
+      let r = rawRole.replace('_', ' ').replace('-', ' ');
       let rs = (u.get('roles', []) is list) ? u.get('roles', []) : [];
       return isUserDocActive() && (
         u.get('isAdmin', false) == true ||
         u.get('isSuperadmin', false) == true ||
         r in [
-          'admin', 'operator', 'kepala sekolah', 'kepala_sekolah',
-          'wakil kepala sekolah', 'wakil_kepala_sekolah',
-          'wakakur', 'waka kurikulum', 'waka_kurikulum', 'wakakurikulum', 'kurikulum',
-          'wakasis', 'wakasarpras', 'tata usaha', 'tata_usaha',
-          'ketua yayasan', 'ketua_yayasan', 'pimpinan', 'yayasan'
+          'admin', 'superadmin', 'super admin', 'admin sekolah', 'admin simak',
+          'operator', 'operator sekolah', 'operator simak',
+          'kepala sekolah', 'kepala madrasah',
+          'wakil kepala sekolah',
+          'wakakur', 'waka kurikulum', 'wakakurikulum', 'kurikulum',
+          'wakasis', 'waka kesiswaan', 'wakil kesiswaan', 'kesiswaan',
+          'wakasarpras', 'waka sarpras',
+          'tata usaha', 'ketua yayasan', 'pimpinan', 'pimpinan pondok', 'yayasan'
         ] ||
         rs.hasAny([
           'admin', 'Admin', 'ADMIN',
-          'operator', 'Operator', 'OPERATOR',
-          'kepala sekolah', 'Kepala Sekolah', 'KEPALA SEKOLAH', 'kepala_sekolah',
+          'superadmin', 'Superadmin', 'SUPERADMIN', 'super admin', 'Super Admin', 'SUPER ADMIN', 'super_admin',
+          'admin sekolah', 'Admin Sekolah', 'admin simak', 'Admin SIMAK',
+          'operator', 'Operator', 'OPERATOR', 'operator sekolah', 'Operator Sekolah', 'operator simak', 'Operator SIMAK',
+          'kepala sekolah', 'Kepala Sekolah', 'KEPALA SEKOLAH', 'kepala_sekolah', 'kepala madrasah', 'Kepala Madrasah',
           'wakil kepala sekolah', 'Wakil Kepala Sekolah', 'WAKIL KEPALA SEKOLAH', 'wakil_kepala_sekolah',
           'wakakur', 'Wakakur', 'WAKAKUR',
           'waka kurikulum', 'Waka Kurikulum', 'WAKA KURIKULUM', 'waka_kurikulum',
           'wakakurikulum', 'Wakakurikulum', 'WAKAKURIKULUM',
           'kurikulum', 'Kurikulum', 'KURIKULUM',
-          'wakasis', 'Wakasis', 'wakasarpras', 'Wakasarpras',
+          'wakasis', 'Wakasis', 'WAKASIS', 'waka kesiswaan', 'Waka Kesiswaan', 'WAKA KESISWAAN', 'waka_kesiswaan',
+          'wakil kesiswaan', 'Wakil Kesiswaan', 'kesiswaan', 'Kesiswaan', 'KESISWAAN',
+          'wakasarpras', 'Wakasarpras', 'waka sarpras', 'Waka Sarpras', 'waka_sarpras',
           'tata usaha', 'Tata Usaha', 'tata_usaha',
           'ketua yayasan', 'Ketua Yayasan', 'ketua_yayasan',
-          'pimpinan', 'Pimpinan', 'yayasan'
+          'pimpinan', 'Pimpinan', 'PIMPINAN', 'pimpinan pondok', 'Pimpinan Pondok', 'pimpinan_pondok', 'yayasan'
         ])
       );
     }
@@ -369,6 +421,7 @@ service cloud.firestore {
           normTarget == request.auth.uid ||
           (tid != '' && normTarget == tid) ||
           (uidField != '' && normTarget == uidField) ||
+          (tid != '' && matchesTeacherDocCode(tid, normTarget)) ||
           isTeacherEmailMatch(normTarget)
         );
     }
@@ -393,18 +446,31 @@ service cloud.firestore {
 
     function isAssignedExtracurricularPjMatched(ekskulId) {
       let d = get(/databases/$(database)/documents/e_rapor_extracurriculars/$(ekskulId)).data;
-      let pjUid = d.get('penanggungJawabUid', '');
-      let pjId = d.get('penanggungJawabId', '');
-      let pembinaId = d.get('pembinaId', '');
-      return (pjUid is string && pjUid == request.auth.uid) ||
-        matchesCurrentAuthTeacher(pjId) ||
-        matchesCurrentAuthTeacher(pembinaId);
+      let rawPjUid = d.get('penanggungJawabUid', '');
+      let rawPjId = d.get('penanggungJawabId', '');
+      let rawPembinaId = d.get('pembinaId', '');
+      let pjUid = (rawPjUid is string) ? rawPjUid.trim() : '';
+      let pjId = (rawPjId is string) ? rawPjId.trim() : '';
+      let pembinaId = (rawPembinaId is string) ? rawPembinaId.trim() : '';
+      let tid = getCanonicalUserTeacherId();
+      let uidField = getUserUidField();
+      return (pjUid != '' && (pjUid == request.auth.uid || (uidField != '' && pjUid == uidField))) ||
+        (pjId != '' && (pjId == request.auth.uid || (tid != '' && pjId == tid) || (uidField != '' && pjId == uidField))) ||
+        (pembinaId != '' && (pembinaId == request.auth.uid || (tid != '' && pembinaId == tid) || (uidField != '' && pembinaId == uidField))) ||
+        (
+          pjUid == '' && (
+            (pjId != '' && matchesCurrentAuthTeacher(pjId)) ||
+            (pembinaId != '' && pembinaId != pjId && matchesCurrentAuthTeacher(pembinaId))
+          )
+        );
     }
 
     function isAssignedExtracurricularPj(ekskulId) {
       return isAuthenticated() &&
+        (isSuperAdmin() || (hasUserDoc() && isUserDocActive())) &&
         ekskulId is string &&
         ekskulId.size() > 0 &&
+        ekskulId.size() <= 128 &&
         ekskulId.matches('^[^/]+$') &&
         exists(/databases/$(database)/documents/e_rapor_extracurriculars/$(ekskulId)) &&
         isAssignedExtracurricularPjMatched(ekskulId);
@@ -471,6 +537,65 @@ service cloud.firestore {
 
     function isSubjectTeacherAssignedDirect(ayId, semId, subId, clsId) {
       return isSubjectTeacherAssigned(ayId, semId, subId, clsId);
+    }
+
+    function activeSubjectTeachersId(ayId, semId, subId) {
+      return sanitizeIdPart(ayId) + '_' + sanitizeIdPart(semId) + '_' + sanitizeIdPart(subId);
+    }
+
+    function activeSubjectTeachersPath(ayId, semId, subId) {
+      return /databases/$(database)/documents/active_subject_teachers/$(activeSubjectTeachersId(ayId, semId, subId));
+    }
+
+    function getCurrentTeacherCode() {
+      let tid = getCanonicalUserTeacherId();
+      return (
+        tid != '' &&
+        tid.matches('^[^/]+$') &&
+        exists(/databases/$(database)/documents/teachers/$(tid)) &&
+        get(/databases/$(database)/documents/teachers/$(tid)).data.get('isDeleted', false) != true &&
+        get(/databases/$(database)/documents/teachers/$(tid)).data.get('teacherId', '') is string
+      )
+        ? get(/databases/$(database)/documents/teachers/$(tid)).data.get('teacherId', '').trim()
+        : '';
+    }
+
+    function matchesSubjectTeacherPointer(ptrData) {
+      let tid = getCanonicalUserTeacherId();
+      let uidField = getUserUidField();
+      let tCode = getCurrentTeacherCode();
+      let tIds = ptrData.get('teacherIds', []);
+      let tUids = ptrData.get('teacherUserIds', []);
+      let tEmails = ptrData.get('teacherEmails', []);
+      let authEmail = ('email' in request.auth.token && request.auth.token.email is string)
+        ? request.auth.token.email.trim().lower()
+        : '';
+      return (
+        (tIds is list && (
+          tIds.hasAny([request.auth.uid]) ||
+          (tid != '' && tIds.hasAny([tid])) ||
+          (uidField != '' && tIds.hasAny([uidField])) ||
+          (tCode != '' && tIds.hasAny([tCode]))
+        )) ||
+        (tUids is list && tUids.hasAny([request.auth.uid])) ||
+        (authEmail != '' && tEmails is list && tEmails.hasAny([authEmail]))
+      );
+    }
+
+    function isSubjectTeacherAuthorizedForSubjectChecked(ayId, semId, subId) {
+      let subPtrPath = activeSubjectTeachersPath(ayId, semId, subId);
+      return exists(subPtrPath) &&
+        get(subPtrPath).data.get('isActive', true) != false &&
+        matchesSubjectTeacherPointer(get(subPtrPath).data);
+    }
+
+    function isSubjectTeacherAuthorizedForSubject(ayId, semId, subId) {
+      return isAuthenticated() &&
+        (isSuperAdmin() || (hasUserDoc() && isUserDocActive())) &&
+        ayId is string && ayId.size() > 0 &&
+        semId is string && semId.size() > 0 &&
+        subId is string && subId.size() > 0 &&
+        isSubjectTeacherAuthorizedForSubjectChecked(ayId, semId, subId);
     }
 
     // =========================================================================
@@ -646,6 +771,11 @@ service cloud.firestore {
     }
 
     match /active_teacher_assignments/{assignmentId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdminOrOperator() || isCurriculumStaff();
+    }
+
+    match /active_subject_teachers/{assignmentId} {
       allow read: if isAuthenticated();
       allow write: if isAdminOrOperator() || isCurriculumStaff();
     }
@@ -1129,6 +1259,11 @@ service cloud.firestore {
               resource.data.get('subjectId', ''),
               resource.data.get('classId', '')
             ) ||
+            isSubjectTeacherAuthorizedForSubject(
+              resource.data.get('academicYearId', ''),
+              resource.data.get('semesterId', ''),
+              resource.data.get('subjectId', '')
+            ) ||
             (
               !hasExplicitAssignedTeacher(
                 resource.data.get('academicYearId', ''),
@@ -1158,11 +1293,18 @@ service cloud.firestore {
           resource.data.subjectId.size() > 0 &&
           resource.data.classId is string &&
           resource.data.classId.size() > 0 &&
-          isSubjectTeacherAssignedDirect(
-            resource.data.academicYearId,
-            resource.data.semesterId,
-            resource.data.subjectId,
-            resource.data.classId
+          (
+            isSubjectTeacherAssignedDirect(
+              resource.data.academicYearId,
+              resource.data.semesterId,
+              resource.data.subjectId,
+              resource.data.classId
+            ) ||
+            isSubjectTeacherAuthorizedForSubject(
+              resource.data.academicYearId,
+              resource.data.semesterId,
+              resource.data.subjectId
+            )
           )
         )
       );
@@ -1186,6 +1328,11 @@ service cloud.firestore {
               request.resource.data.subjectId,
               request.resource.data.classId
             ) ||
+            isSubjectTeacherAuthorizedForSubject(
+              request.resource.data.academicYearId,
+              request.resource.data.semesterId,
+              request.resource.data.subjectId
+            ) ||
             (
               !hasExplicitAssignedTeacher(
                 request.resource.data.academicYearId,
@@ -1195,6 +1342,34 @@ service cloud.firestore {
               ) &&
               isTeacherFieldOwner(request.resource.data) &&
               (resource == null || isTeacherFieldOwner(resource.data))
+            )
+          )
+        ) ||
+        (
+          request.resource.data.academicYearId is string && request.resource.data.academicYearId.size() > 0 &&
+          request.resource.data.semesterId is string && request.resource.data.semesterId.size() > 0 &&
+          request.resource.data.classId is string && request.resource.data.classId.size() > 0 &&
+          request.resource.data.subjectId is string && request.resource.data.subjectId.size() > 0 &&
+          request.resource.data.studentId is string && request.resource.data.studentId.size() > 0 &&
+          isHomeroomOfClass(request.resource.data.classId) &&
+          !isClassVerificationLocked(
+            request.resource.data.academicYearId,
+            request.resource.data.semesterId,
+            request.resource.data.classId
+          ) &&
+          request.resource.data.get('updatedByUid', '') == request.auth.uid &&
+          (
+            resource == null ||
+            (
+              request.resource.data.academicYearId == resource.data.academicYearId &&
+              request.resource.data.semesterId == resource.data.semesterId &&
+              request.resource.data.classId == resource.data.classId &&
+              request.resource.data.subjectId == resource.data.subjectId &&
+              request.resource.data.studentId == resource.data.studentId &&
+              (
+                resource.data.get('teacherId', '') in ['', 'system'] ||
+                request.resource.data.get('teacherId', '') == resource.data.get('teacherId', '')
+              )
             )
           )
         )
@@ -1214,6 +1389,11 @@ service cloud.firestore {
               resource.data.get('semesterId', ''),
               resource.data.get('subjectId', ''),
               resource.data.get('classId', '')
+            ) ||
+            isSubjectTeacherAuthorizedForSubject(
+              resource.data.get('academicYearId', ''),
+              resource.data.get('semesterId', ''),
+              resource.data.get('subjectId', '')
             ) ||
             (
               !hasExplicitAssignedTeacher(
@@ -1251,11 +1431,18 @@ service cloud.firestore {
           resource.data.subjectId.size() > 0 &&
           resource.data.classId is string &&
           resource.data.classId.size() > 0 &&
-          isSubjectTeacherAssignedDirect(
-            resource.data.academicYearId,
-            resource.data.semesterId,
-            resource.data.subjectId,
-            resource.data.classId
+          (
+            isSubjectTeacherAssignedDirect(
+              resource.data.academicYearId,
+              resource.data.semesterId,
+              resource.data.subjectId,
+              resource.data.classId
+            ) ||
+            isSubjectTeacherAuthorizedForSubject(
+              resource.data.academicYearId,
+              resource.data.semesterId,
+              resource.data.subjectId
+            )
           )
         )
       );
@@ -1279,6 +1466,11 @@ service cloud.firestore {
               request.resource.data.subjectId,
               request.resource.data.classId
             ) ||
+            isSubjectTeacherAuthorizedForSubject(
+              request.resource.data.academicYearId,
+              request.resource.data.semesterId,
+              request.resource.data.subjectId
+            ) ||
             (
               !hasExplicitAssignedTeacher(
                 request.resource.data.academicYearId,
@@ -1296,6 +1488,34 @@ service cloud.firestore {
                   request.resource.data.classId,
                   request.resource.data.subjectId
                 )
+              )
+            )
+          )
+        ) ||
+        (
+          request.resource.data.academicYearId is string && request.resource.data.academicYearId.size() > 0 &&
+          request.resource.data.semesterId is string && request.resource.data.semesterId.size() > 0 &&
+          request.resource.data.classId is string && request.resource.data.classId.size() > 0 &&
+          request.resource.data.subjectId is string && request.resource.data.subjectId.size() > 0 &&
+          request.resource.data.studentId is string && request.resource.data.studentId.size() > 0 &&
+          isHomeroomOfClass(request.resource.data.classId) &&
+          !isClassVerificationLocked(
+            request.resource.data.academicYearId,
+            request.resource.data.semesterId,
+            request.resource.data.classId
+          ) &&
+          request.resource.data.get('updatedByUid', '') == request.auth.uid &&
+          (
+            resource == null ||
+            (
+              request.resource.data.academicYearId == resource.data.academicYearId &&
+              request.resource.data.semesterId == resource.data.semesterId &&
+              request.resource.data.classId == resource.data.classId &&
+              request.resource.data.subjectId == resource.data.subjectId &&
+              request.resource.data.studentId == resource.data.studentId &&
+              (
+                resource.data.get('teacherId', '') in ['', 'system'] ||
+                request.resource.data.get('teacherId', '') == resource.data.get('teacherId', '')
               )
             )
           )
@@ -1340,6 +1560,11 @@ service cloud.firestore {
               request.resource.data.subjectId,
               request.resource.data.classId
             ) ||
+            isSubjectTeacherAuthorizedForSubject(
+              request.resource.data.academicYearId,
+              request.resource.data.semesterId,
+              request.resource.data.subjectId
+            ) ||
             (
               !hasExplicitAssignedTeacher(
                 request.resource.data.academicYearId,
@@ -1349,6 +1574,32 @@ service cloud.firestore {
               ) &&
               isTeacherFieldOwner(request.resource.data) &&
               (resource == null || isTeacherFieldOwner(resource.data))
+            )
+          )
+        ) ||
+        (
+          request.resource.data.academicYearId is string && request.resource.data.academicYearId.size() > 0 &&
+          request.resource.data.semesterId is string && request.resource.data.semesterId.size() > 0 &&
+          request.resource.data.classId is string && request.resource.data.classId.size() > 0 &&
+          request.resource.data.subjectId is string && request.resource.data.subjectId.size() > 0 &&
+          isHomeroomOfClass(request.resource.data.classId) &&
+          !isClassVerificationLocked(
+            request.resource.data.academicYearId,
+            request.resource.data.semesterId,
+            request.resource.data.classId
+          ) &&
+          request.resource.data.get('updatedByUid', '') == request.auth.uid &&
+          (
+            resource == null ||
+            (
+              request.resource.data.academicYearId == resource.data.academicYearId &&
+              request.resource.data.semesterId == resource.data.semesterId &&
+              request.resource.data.classId == resource.data.classId &&
+              request.resource.data.subjectId == resource.data.subjectId &&
+              (
+                resource.data.get('teacherId', '') in ['', 'system'] ||
+                request.resource.data.get('teacherId', '') == resource.data.get('teacherId', '')
+              )
             )
           )
         )
@@ -1361,32 +1612,36 @@ service cloud.firestore {
         resource == null ||
         isPrivilegedRapor() ||
         isCurriculumStaff() ||
-        isHomeroomOfClass(resource.data.get('classId', '')) ||
+        (resource.data.get('classId', '') is string && isCanonicalHomeroomClass(resource.data.get('classId', ''))) ||
+        (resource.data.get('penanggungJawabUid', '') is string && resource.data.get('penanggungJawabUid', '') == request.auth.uid) ||
         (
           resource.data.get('extracurricularId', '') is string &&
           isAssignedExtracurricularPj(resource.data.get('extracurricularId', ''))
         ) ||
-        (
-          resource.data.get('penanggungJawabUid', '') is string &&
-          resource.data.get('penanggungJawabUid', '') == request.auth.uid
-        )
+        isHomeroomOfClass(resource.data.get('classId', ''))
       );
       allow list: if isAuthenticated() && (
         isPrivilegedRapor() ||
         isCurriculumStaff() ||
-        (resource.data.classId is string && isHomeroomOfClass(resource.data.classId)) ||
-        (resource.data.extracurricularId is string && isAssignedExtracurricularPj(resource.data.extracurricularId)) ||
-        (resource.data.penanggungJawabUid is string && resource.data.penanggungJawabUid == request.auth.uid)
+        (resource.data.classId is string && isCanonicalHomeroomClass(resource.data.classId)) ||
+        (resource.data.penanggungJawabUid is string && resource.data.penanggungJawabUid == request.auth.uid) ||
+        (resource.data.extracurricularId is string && resource.data.extracurricularId.size() > 0 && isAssignedExtracurricularPj(resource.data.extracurricularId)) ||
+        (resource.data.classId is string && resource.data.classId.size() > 0 && isHomeroomOfClass(resource.data.classId))
       );
       allow create, update: if isAuthenticated() &&
+        docId.size() <= 200 &&
         request.resource.data.academicYearId is string &&
         request.resource.data.academicYearId.size() > 0 &&
+        request.resource.data.academicYearId.size() <= 128 &&
         request.resource.data.semesterId is string &&
         request.resource.data.semesterId.size() > 0 &&
+        request.resource.data.semesterId.size() <= 128 &&
         request.resource.data.extracurricularId is string &&
         request.resource.data.extracurricularId.size() > 0 &&
+        request.resource.data.extracurricularId.size() <= 128 &&
         request.resource.data.studentId is string &&
-        request.resource.data.studentId.size() > 0 && (
+        request.resource.data.studentId.size() > 0 &&
+        request.resource.data.studentId.size() <= 128 && (
           isPrivilegedRapor() ||
           (
             isAssignedExtracurricularPj(request.resource.data.extracurricularId) &&
@@ -1400,6 +1655,31 @@ service cloud.firestore {
                 request.resource.data.classId
               )
             )
+          ) ||
+          (
+            request.resource.data.get('classId', '') is string &&
+            request.resource.data.get('classId', '').size() > 0 &&
+            request.resource.data.get('classId', '').size() <= 128 &&
+            isHomeroomOfClass(request.resource.data.classId) &&
+            request.resource.data.get('validationStatus', 'DRAFT') in ['DRAFT', 'MENUNGGU_VALIDASI', 'PERLU_REVISI'] &&
+            request.resource.data.get('updatedByUid', '') == request.auth.uid &&
+            (
+              resource == null ||
+              (
+                resource.data.get('validationStatus', 'DRAFT') != 'TERVALIDASI' &&
+                isHomeroomOfClass(resource.data.get('classId', '')) &&
+                request.resource.data.academicYearId == resource.data.academicYearId &&
+                request.resource.data.semesterId == resource.data.semesterId &&
+                request.resource.data.extracurricularId == resource.data.extracurricularId &&
+                request.resource.data.studentId == resource.data.studentId &&
+                request.resource.data.classId == resource.data.get('classId', '')
+              )
+            ) &&
+            !isClassVerificationLocked(
+              request.resource.data.academicYearId,
+              request.resource.data.semesterId,
+              request.resource.data.classId
+            )
           )
         );
       allow delete: if isAdminOrOperator() || isPrivilegedRapor() || (
@@ -1408,6 +1688,18 @@ service cloud.firestore {
         resource.data.get('validationStatus', 'DRAFT') != 'TERVALIDASI' &&
         resource.data.get('extracurricularId', '') is string &&
         isAssignedExtracurricularPj(resource.data.get('extracurricularId', ''))
+      ) || (
+        isAuthenticated() &&
+        resource != null &&
+        resource.data.get('validationStatus', 'DRAFT') != 'TERVALIDASI' &&
+        resource.data.get('classId', '') is string &&
+        resource.data.get('classId', '').size() > 0 &&
+        isHomeroomOfClass(resource.data.get('classId', '')) &&
+        !isClassVerificationLocked(
+          resource.data.get('academicYearId', ''),
+          resource.data.get('semesterId', ''),
+          resource.data.get('classId', '')
+        )
       );
     }
 
@@ -1415,11 +1707,20 @@ service cloud.firestore {
       allow read: if isAuthenticated();
       allow create, update: if isAuthenticated() && (
         isPrivilegedRapor() ||
-        (isGuruRole() && (
-          !('classId' in request.resource.data) || 
-          request.resource.data.classId == "" || 
-          !isClassVerificationLocked(request.resource.data.academicYearId, request.resource.data.semesterId, request.resource.data.classId)
-        ))
+        (
+          (
+            isGuruRole() ||
+            (
+              request.resource.data.get('classId', '') is string &&
+              request.resource.data.get('classId', '').size() > 0 &&
+              isHomeroomOfClass(request.resource.data.classId)
+            )
+          ) && (
+            !('classId' in request.resource.data) || 
+            request.resource.data.classId == "" || 
+            !isClassVerificationLocked(request.resource.data.academicYearId, request.resource.data.semesterId, request.resource.data.classId)
+          )
+        )
       );
       allow delete: if isAdminOrOperator() || isCurriculumStaff();
     }

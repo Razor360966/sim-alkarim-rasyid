@@ -74,6 +74,43 @@ export function resolveReportDateString(params: {
 }
 
 /**
+ * Resolves the report issuance city/regency strictly from school identity (school_settings/identity.regency).
+ * Never substitutes a hardcoded city like "Solok" when empty or unset.
+ */
+export function resolveReportPlaceName(
+  identity?: Pick<{ regency?: unknown }, "regency"> | null
+): string {
+  const raw = identity?.regency;
+  if (raw === null || raw === undefined) return "";
+  const trimmed = String(raw).trim();
+  if (!trimmed || /^(undefined|null|-)$/i.test(trimmed)) return "";
+  return trimmed;
+}
+
+/**
+ * Formats "[Kabupaten/Kota], [Tanggal Rapor]" safely when either or both values are empty.
+ */
+export function formatReportPlaceAndDate(
+  reportPlace?: string | null,
+  printDate?: string | null
+): string {
+  const cleanPlace = resolveReportPlaceName({ regency: reportPlace });
+  const rawDate = printDate === null || printDate === undefined ? "" : String(printDate).trim();
+  const cleanDate = !rawDate || /^(undefined|null|-)$/i.test(rawDate) ? "" : rawDate;
+
+  if (cleanPlace && cleanDate) {
+    return `${cleanPlace}, ${cleanDate}`;
+  }
+  if (cleanPlace) {
+    return `${cleanPlace},`;
+  }
+  if (cleanDate) {
+    return cleanDate;
+  }
+  return "";
+}
+
+/**
  * Formats an optional NIP/NIY/NUPTK string consistently for report card printouts.
  * Returns "" when empty or placeholder so "undefined", "null", or fake dashes never appear.
  */

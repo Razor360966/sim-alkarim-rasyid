@@ -11,7 +11,7 @@ import {
   where,
   writeBatch
 } from "firebase/firestore";
-import { db } from "../firebase/config";
+import { db, handleFirestoreError, OperationType } from "../firebase/config";
 import {
   ERaporExtracurricular,
   ERaporExtracurricularAssessment,
@@ -26,7 +26,14 @@ import {
 const COLLECTION_MASTER = "e_rapor_extracurriculars";
 const COLLECTION_ASSESSMENTS = "e_rapor_extracurricular_assessments";
 
-function isPermissionDeniedError(error: unknown): boolean {
+class ExtracurricularValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ExtracurricularValidationError";
+  }
+}
+
+export function isPermissionDeniedError(error: unknown): boolean {
   const code = String((error as any)?.code || "").toLowerCase();
   const msg = String((error as any)?.message || "").toLowerCase();
   return (
@@ -37,13 +44,30 @@ function isPermissionDeniedError(error: unknown): boolean {
   );
 }
 
-function formatReadableError(error: unknown, fallback: string): Error {
-  if (isPermissionDeniedError(error)) {
-    return new Error(
-      "Missing or insufficient permissions: Anda tidak memiliki hak akses untuk membaca atau mengubah data ekstrakurikuler ini."
-    );
+export function formatExtracurricularUiError(error: unknown, fallback: string): string {
+  if (error instanceof ExtracurricularValidationError) {
+    return error.message;
   }
-  return error instanceof Error ? error : new Error(fallback);
+  const rawMessage = error instanceof Error ? error.message : String(error || "");
+  if (isPermissionDeniedError(error)) {
+    return "Missing or insufficient permissions: Anda tidak memiliki hak akses untuk membaca atau mengubah data ekstrakurikuler ini. Pastikan akun Anda aktif sebagai Wakasis/Admin atau Penanggung Jawab ekstrakurikuler terkait, atau Wali Kelas pada kelas tanggung jawab Anda.";
+  }
+  try {
+    const parsed = JSON.parse(rawMessage);
+    if (parsed && typeof parsed.error === "string") {
+      const innerLower = parsed.error.toLowerCase();
+      if (innerLower.includes("permission-denied") || innerLower.includes("missing or insufficient permissions")) {
+        return "Missing or insufficient permissions: Anda tidak memiliki hak akses untuk membaca atau mengubah data ekstrakurikuler ini. Pastikan akun Anda aktif sebagai Wakasis/Admin atau Penanggung Jawab ekstrakurikuler terkait, atau Wali Kelas pada kelas tanggung jawab Anda.";
+      }
+      if (innerLower.includes("offline") || innerLower.includes("unavailable")) {
+        return "Koneksi ke database sedang terganggu. Periksa jaringan internet Anda lalu coba lagi.";
+      }
+      return parsed.error || fallback;
+    }
+  } catch {
+    // rawMessage is not JSON
+  }
+  return rawMessage || fallback;
 }
 
 export function isUserAssignedToExtracurricular(
@@ -53,11 +77,15 @@ export function isUserAssignedToExtracurricular(
   if (!user) return false;
   const candidateIds = new Set(
     [user.uid, user.userId, user.teacherId]
-      .filter((id): id is string => Boolean(id && id.trim().length > 0))
+      .map((id) => (typeof id === "string" ? id.trim() : ""))
+      .filter((id) => id.length > 0)
   );
-  if (ekskul.penanggungJawabUid && candidateIds.has(ekskul.penanggungJawabUid)) return true;
-  if (ekskul.penanggungJawabId && candidateIds.has(ekskul.penanggungJawabId)) return true;
-  if (ekskul.pembinaId && candidateIds.has(ekskul.pembinaId)) return true;
+  const pjUid = typeof ekskul.penanggungJawabUid === "string" ? ekskul.penanggungJawabUid.trim() : "";
+  const pjId = typeof ekskul.penanggungJawabId === "string" ? ekskul.penanggungJawabId.trim() : "";
+  const pembinaId = typeof ekskul.pembinaId === "string" ? ekskul.pembinaId.trim() : "";
+  if (pjUid && candidateIds.has(pjUid)) return true;
+  if (pjId && candidateIds.has(pjId)) return true;
+  if (pembinaId && candidateIds.has(pembinaId)) return true;
   return false;
 }
 
@@ -80,6 +108,7 @@ export interface SaveParticipatingAssessmentInput {
   progress?: string;
   notes?: string;
   validationStatus?: ERaporExtracurricularValidationStatus;
+  preserveOwnerFields?: boolean;
 }
 
 export const extracurricularService = {
@@ -93,7 +122,7 @@ export const extracurricularService = {
       });
       return items.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
     } catch (error) {
-      throw formatReadableError(error, "Gagal memuat daftar kegiatan ekstrakurikuler.");
+      return handleFirestoreError(error, OperationType.LIST, COLLECTION_MASTER);
     }
   },
 
@@ -103,11 +132,12 @@ export const extracurricularService = {
     actorName: string,
     actorUid: string = ""
   ): Promise<string> {
+    const targetPath = item.id ? `${COLLECTION_MASTER}/${item.id}` : COLLECTION_MASTER;
     try {
       const nowStr = new Date().toISOString();
       const trimmedName = (item.name || "").trim();
       if (!trimmedName) {
-        throw new Error("Nama kegiatan ekstrakurikuler wajib diisi.");
+        throw new ExtracurricularValidationError("Nama kegiatan ekstrakurikuler wajib diisi.");
       }
 
       const resolvedPjId = (item.penanggungJawabId || item.pembinaId || "").trim();
@@ -143,7 +173,12 @@ export const extracurricularService = {
         return createdRef.id;
       }
     } catch (error) {
-      throw formatReadableError(error, "Gagal menyimpan master kegiatan ekstrakurikuler.");
+      if (error instanceof ExtracurricularValidationError) throw error;
+      return handleFirestoreError(
+        error,
+        item.id ? OperationType.UPDATE : OperationType.CREATE,
+        targetPath
+      );
     }
   },
 
@@ -151,7 +186,11 @@ export const extracurricularService = {
     try {
       await deleteDoc(doc(db, COLLECTION_MASTER, extracurricularId));
     } catch (error) {
-      throw formatReadableError(error, "Gagal menghapus kegiatan ekstrakurikuler.");
+      return handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `${COLLECTION_MASTER}/${extracurricularId}`
+      );
     }
   },
 
@@ -181,8 +220,40 @@ export const extracurricularService = {
       });
       return results.sort((a, b) => (a.studentName || "").localeCompare(b.studentName || ""));
     } catch (error) {
-      throw formatReadableError(error, "Gagal memuat data penilaian ekstrakurikuler.");
+      return handleFirestoreError(
+        error,
+        OperationType.LIST,
+        `${COLLECTION_ASSESSMENTS}?extracurricularId=${extracurricularId}`
+      );
     }
+  },
+
+  // Assessments: Get assessments for an activity scoped strictly to authorized classIds (for homeroom teachers)
+  async getAssessmentsByActivityAndClasses(
+    academicYearId: string,
+    semesterId: string,
+    extracurricularId: string,
+    classIds: string[]
+  ): Promise<ERaporExtracurricularAssessment[]> {
+    const uniqueClassIds = Array.from(
+      new Set((classIds || []).map((id) => (id || "").trim()).filter(Boolean))
+    );
+    if (uniqueClassIds.length === 0) return [];
+    const lists = await Promise.all(
+      uniqueClassIds.map((clsId) =>
+        this.getAssessmentsByActivity(academicYearId, semesterId, extracurricularId, clsId)
+      )
+    );
+    const byId = new Map<string, ERaporExtracurricularAssessment>();
+    lists.forEach((items) => {
+      items.forEach((item) => {
+        const key = item.id || `${item.extracurricularId}_${item.studentId}`;
+        if (!byId.has(key)) byId.set(key, item);
+      });
+    });
+    return Array.from(byId.values()).sort((a, b) =>
+      (a.studentName || "").localeCompare(b.studentName || "")
+    );
   },
 
   // Assessments: Get all assessments in a period for Wakasis validation queue & monitoring
@@ -206,7 +277,11 @@ export const extracurricularService = {
       });
       return results;
     } catch (error) {
-      throw formatReadableError(error, "Gagal memuat monitoring validasi ekstrakurikuler.");
+      return handleFirestoreError(
+        error,
+        OperationType.LIST,
+        `${COLLECTION_ASSESSMENTS}?academicYearId=${academicYearId}&semesterId=${semesterId}`
+      );
     }
   },
 
@@ -216,13 +291,13 @@ export const extracurricularService = {
     actorUid: string,
     actorName: string
   ): Promise<ERaporExtracurricularAssessment> {
+    const docId = buildExtracurricularAssessmentDocId(
+      item.academicYearId,
+      item.semesterId,
+      item.extracurricularId,
+      item.studentId
+    );
     try {
-      const docId = buildExtracurricularAssessmentDocId(
-        item.academicYearId,
-        item.semesterId,
-        item.extracurricularId,
-        item.studentId
-      );
       const docRef = doc(db, COLLECTION_ASSESSMENTS, docId);
       const existingSnap = await getDoc(docRef);
       const existingData = existingSnap.exists()
@@ -238,7 +313,7 @@ export const extracurricularService = {
         item.allowEmptyGrade === true && nextValidationStatus !== "MENUNGGU_VALIDASI";
       const gradeCheck = validateExtracurricularLetterGrade(rawGrade, { allowEmpty });
       if (!gradeCheck.valid) {
-        throw new Error(
+        throw new ExtracurricularValidationError(
           gradeCheck.error || "Nilai huruf ekstrakurikuler tidak valid."
         );
       }
@@ -247,7 +322,7 @@ export const extracurricularService = {
         nextValidationStatus === "MENUNGGU_VALIDASI" &&
         !isValidExtracurricularLetterGrade(gradeCheck.normalized)
       ) {
-        throw new Error(
+        throw new ExtracurricularValidationError(
           "Nilai huruf santri wajib diisi sebelum diajukan untuk validasi."
         );
       }
@@ -263,6 +338,16 @@ export const extracurricularService = {
           ? item.notes.trim()
           : existingData?.notes || "";
 
+      const preservedPembinaId = item.preserveOwnerFields
+        ? existingData?.pembinaId || item.pembinaId || ""
+        : item.pembinaId || actorUid;
+      const preservedPembinaName = item.preserveOwnerFields
+        ? existingData?.pembinaName || item.pembinaName || ""
+        : item.pembinaName || actorName;
+      const preservedPjUid = item.preserveOwnerFields
+        ? existingData?.penanggungJawabUid || item.penanggungJawabUid || ""
+        : item.penanggungJawabUid || actorUid;
+
       const payload: ERaporExtracurricularAssessment = {
         academicYearId: item.academicYearId,
         semesterId: item.semesterId,
@@ -270,9 +355,9 @@ export const extracurricularService = {
         className: item.className || "",
         extracurricularId: item.extracurricularId,
         extracurricularName: item.extracurricularName,
-        pembinaId: item.pembinaId || actorUid,
-        pembinaName: item.pembinaName || actorName,
-        penanggungJawabUid: item.penanggungJawabUid || actorUid,
+        pembinaId: preservedPembinaId,
+        pembinaName: preservedPembinaName,
+        penanggungJawabUid: preservedPjUid,
         studentId: item.studentId,
         studentName: item.studentName,
         studentNis: item.studentNis || "",
@@ -307,7 +392,8 @@ export const extracurricularService = {
       await setDoc(docRef, payload, { merge: true });
       return { id: docId, ...payload };
     } catch (error) {
-      throw formatReadableError(error, "Gagal menyimpan penilaian ekstrakurikuler santri.");
+      if (error instanceof ExtracurricularValidationError) throw error;
+      return handleFirestoreError(error, OperationType.WRITE, `${COLLECTION_ASSESSMENTS}/${docId}`);
     }
   },
 
@@ -337,7 +423,7 @@ export const extracurricularService = {
           allowEmpty
         });
         if (!gradeCheck.valid) {
-          throw new Error(
+          throw new ExtracurricularValidationError(
             `${item.studentName}: ${gradeCheck.error || "Nilai huruf tidak valid."}`
           );
         }
@@ -346,7 +432,7 @@ export const extracurricularService = {
           nextValidationStatus === "MENUNGGU_VALIDASI" &&
           !isValidExtracurricularLetterGrade(gradeCheck.normalized)
         ) {
-          throw new Error(
+          throw new ExtracurricularValidationError(
             `Nilai huruf untuk ${item.studentName} wajib diisi sebelum diajukan untuk validasi.`
           );
         }
@@ -358,9 +444,11 @@ export const extracurricularService = {
           className: item.className || "",
           extracurricularId: item.extracurricularId,
           extracurricularName: item.extracurricularName,
-          pembinaId: item.pembinaId || actorUid,
-          pembinaName: item.pembinaName || actorName,
-          penanggungJawabUid: item.penanggungJawabUid || actorUid,
+          pembinaId: item.preserveOwnerFields ? item.pembinaId || "" : item.pembinaId || actorUid,
+          pembinaName: item.preserveOwnerFields ? item.pembinaName || "" : item.pembinaName || actorName,
+          penanggungJawabUid: item.preserveOwnerFields
+            ? item.penanggungJawabUid || ""
+            : item.penanggungJawabUid || actorUid,
           studentId: item.studentId,
           studentName: item.studentName,
           studentNis: item.studentNis || "",
@@ -396,7 +484,8 @@ export const extracurricularService = {
 
       await batch.commit();
     } catch (error) {
-      throw formatReadableError(error, "Gagal menyimpan daftar peserta ekstrakurikuler.");
+      if (error instanceof ExtracurricularValidationError) throw error;
+      return handleFirestoreError(error, OperationType.WRITE, COLLECTION_ASSESSMENTS);
     }
   },
 
@@ -405,7 +494,7 @@ export const extracurricularService = {
     try {
       await deleteDoc(doc(db, COLLECTION_ASSESSMENTS, assessmentId));
     } catch (error) {
-      throw formatReadableError(error, "Gagal menghapus santri dari daftar ekstrakurikuler.");
+      return handleFirestoreError(error, OperationType.DELETE, `${COLLECTION_ASSESSMENTS}/${assessmentId}`);
     }
   },
 
@@ -421,11 +510,11 @@ export const extracurricularService = {
       const docRef = doc(db, COLLECTION_ASSESSMENTS, assessmentId);
       const snap = await getDoc(docRef);
       if (!snap.exists()) {
-        throw new Error("Data ekstrakurikuler santri tidak ditemukan.");
+        throw new ExtracurricularValidationError("Data ekstrakurikuler santri tidak ditemukan.");
       }
       const existing = snap.data() as ERaporExtracurricularAssessment;
       if (targetStatus === "TERVALIDASI" && !isValidExtracurricularLetterGrade(existing.grade)) {
-        throw new Error(
+        throw new ExtracurricularValidationError(
           "Tidak dapat memvalidasi data karena nilai huruf ekstrakurikuler belum diisi atau belum valid."
         );
       }
@@ -442,7 +531,8 @@ export const extracurricularService = {
         updatedByUid: validatorUid
       });
     } catch (error) {
-      throw formatReadableError(error, "Gagal memproses validasi ekstrakurikuler.");
+      if (error instanceof ExtracurricularValidationError) throw error;
+      return handleFirestoreError(error, OperationType.UPDATE, `${COLLECTION_ASSESSMENTS}/${assessmentId}`);
     }
   },
 
@@ -472,7 +562,7 @@ export const extracurricularService = {
       });
       await batch.commit();
     } catch (error) {
-      throw formatReadableError(error, "Gagal memvalidasi massal data ekstrakurikuler.");
+      return handleFirestoreError(error, OperationType.WRITE, COLLECTION_ASSESSMENTS);
     }
   }
 };

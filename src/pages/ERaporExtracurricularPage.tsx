@@ -7,11 +7,19 @@ import { classService } from "../services/classService";
 import { studentService } from "../services/studentService";
 import { userService } from "../services/user.service";
 import { eRaporService } from "../services/eRapor.service";
+import { auth } from "../firebase/config";
 import {
   extracurricularService,
+  formatExtracurricularUiError,
   isUserAssignedToExtracurricular
 } from "../services/extracurricular.service";
-import { isWakasisManagerRole } from "../utils/raporAccess";
+import { resolveTeacherIdentityProfile } from "../services/homeroom.service";
+import {
+  canEditExtracurricularParticipantRow,
+  isUserHomeroomScopedForExtracurricular,
+  isWakasisManagerRole,
+  resolveExtracurricularPageAccess
+} from "../utils/raporAccess";
 import { isStudentActive } from "../utils/studentHelper";
 import {
   isLegacyExtracurricularAssessment,
@@ -49,7 +57,8 @@ import {
   X,
   Check,
   RotateCcw,
-  Users
+  Users,
+  Info
 } from "lucide-react";
 
 const VALIDATION_BADGES: Record<
@@ -86,6 +95,37 @@ export default function ERaporExtracurricularPage() {
     () => isWakasisManagerRole(user, activeRole),
     [user, activeRole]
   );
+
+  const [resolvedCanonicalTid, setResolvedCanonicalTid] = useState<string | null>(null);
+  const [extraCandidateTeacherIds, setExtraCandidateTeacherIds] = useState<string[]>([]);
+  const [isResolvingTeacherIdentity, setIsResolvingTeacherIdentity] = useState<boolean>(true);
+
+  useEffect(() => {
+    let active = true;
+    if (!user || isWakasisOrAdmin) {
+      setResolvedCanonicalTid(null);
+      setExtraCandidateTeacherIds([]);
+      setIsResolvingTeacherIdentity(false);
+      return;
+    }
+    setIsResolvingTeacherIdentity(true);
+    resolveTeacherIdentityProfile(user)
+      .then((profile) => {
+        if (active) {
+          setResolvedCanonicalTid(profile.canonicalTeacherId);
+          setExtraCandidateTeacherIds(profile.extraCandidateIds);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) {
+          setIsResolvingTeacherIdentity(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, isWakasisOrAdmin]);
 
   // Master data
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
@@ -138,6 +178,7 @@ export default function ERaporExtracurricularPage() {
 
   // Load initial masters
   const loadMasters = async () => {
+    if (!user || !auth?.currentUser) return;
     setIsLoadingMaster(true);
     setLoadError(null);
     try {
@@ -169,7 +210,9 @@ export default function ERaporExtracurricularPage() {
       if (activeSem?.id && !selectedSemesterId) setSelectedSemesterId(activeSem.id);
     } catch (error: any) {
       console.error("Failed loading extracurricular masters:", error);
-      setLoadError(error?.message || "Gagal memuat data master ekstrakurikuler.");
+      setLoadError(
+        formatExtracurricularUiError(error, "Gagal memuat data master ekstrakurikuler.")
+      );
     } finally {
       setIsLoadingMaster(false);
     }
@@ -177,14 +220,41 @@ export default function ERaporExtracurricularPage() {
 
   useEffect(() => {
     loadMasters();
-  }, [isWakasisOrAdmin]);
+  }, [user?.uid, isWakasisOrAdmin]);
 
-  // Activities the current user is allowed to manage in Input tab
-  const manageableExtracurriculars = useMemo(() => {
-    const activeOnly = extracurriculars.filter((e) => e.active !== false);
-    if (isWakasisOrAdmin) return activeOnly;
-    return activeOnly.filter((e) => isUserAssignedToExtracurricular(e, user));
-  }, [extracurriculars, isWakasisOrAdmin, user]);
+  const selectedAcademicYearObj = useMemo(
+    () => academicYears.find((y) => y.id === selectedAcademicYearId) || null,
+    [academicYears, selectedAcademicYearId]
+  );
+
+  const ekskulAccess = useMemo(
+    () =>
+      resolveExtracurricularPageAccess({
+        user,
+        activeRole,
+        allClasses: classes,
+        targetAcademicYear: selectedAcademicYearObj,
+        canonicalTeacherId: resolvedCanonicalTid,
+        extraCandidateIds: extraCandidateTeacherIds,
+        extracurriculars
+      }),
+    [
+      user,
+      activeRole,
+      classes,
+      selectedAcademicYearObj,
+      resolvedCanonicalTid,
+      extraCandidateTeacherIds,
+      extracurriculars
+    ]
+  );
+
+  const {
+    isHomeroomTeacher,
+    homeroomClasses,
+    homeroomClassIds,
+    manageableExtracurriculars
+  } = ekskulAccess;
 
   useEffect(() => {
     if (manageableExtracurriculars.length > 0) {
@@ -201,19 +271,75 @@ export default function ERaporExtracurricularPage() {
     [extracurriculars, selectedEkskulId]
   );
 
+  const isPjOfSelectedActivity = useMemo(
+    () => Boolean(selectedEkskul && isUserAssignedToExtracurricular(selectedEkskul, user)),
+    [selectedEkskul, user]
+  );
+
+  const isHomeroomOnlyForSelectedActivity = useMemo(
+    () =>
+      isUserHomeroomScopedForExtracurricular({
+        isWakasisOrAdmin,
+        ekskul: selectedEkskul,
+        user,
+        homeroomClassIds
+      }),
+    [isWakasisOrAdmin, selectedEkskul, user, homeroomClassIds]
+  );
+
+  const visibleClassesForFilter = useMemo(
+    () => (isHomeroomOnlyForSelectedActivity ? homeroomClasses : classes),
+    [isHomeroomOnlyForSelectedActivity, homeroomClasses, classes]
+  );
+
+  useEffect(() => {
+    if (!isHomeroomOnlyForSelectedActivity) return;
+    if (homeroomClasses.length === 1) {
+      const onlyClsId = homeroomClasses[0].id || homeroomClasses[0].classId || "";
+      if (onlyClsId && selectedClassFilter !== onlyClsId) {
+        setSelectedClassFilter(onlyClsId);
+      }
+    } else if (selectedClassFilter && !homeroomClassIds.has(selectedClassFilter)) {
+      setSelectedClassFilter("");
+    }
+  }, [isHomeroomOnlyForSelectedActivity, homeroomClasses, homeroomClassIds, selectedClassFilter]);
+
   // Load participants & period monitoring whenever filters change
   const loadPeriodData = async () => {
+    if (!user || !auth?.currentUser) return;
     if (!selectedAcademicYearId || !selectedSemesterId) return;
+    if (!isWakasisOrAdmin && isResolvingTeacherIdentity) return;
+    // Wait for selectedEkskulId auto-selection to settle before fetching
+    if (manageableExtracurriculars.length > 0 && !selectedEkskulId) return;
+
+    const authorizedSelectedEkskul = manageableExtracurriculars.find(
+      (e) => e.id === selectedEkskulId
+    );
+
     setIsLoadingData(true);
     setLoadError(null);
     try {
-      if (selectedEkskulId) {
-        const list = await extracurricularService.getAssessmentsByActivity(
-          selectedAcademicYearId,
-          selectedSemesterId,
-          selectedEkskulId,
-          selectedClassFilter || undefined
-        );
+      if (selectedEkskulId && authorizedSelectedEkskul) {
+        let list: ERaporExtracurricularAssessment[];
+        if (isHomeroomOnlyForSelectedActivity) {
+          const targetClassIds =
+            selectedClassFilter && homeroomClassIds.has(selectedClassFilter)
+              ? [selectedClassFilter]
+              : Array.from(homeroomClassIds);
+          list = await extracurricularService.getAssessmentsByActivityAndClasses(
+            selectedAcademicYearId,
+            selectedSemesterId,
+            selectedEkskulId,
+            targetClassIds
+          );
+        } else {
+          list = await extracurricularService.getAssessmentsByActivity(
+            selectedAcademicYearId,
+            selectedSemesterId,
+            selectedEkskulId,
+            selectedClassFilter || undefined
+          );
+        }
         setParticipants(list);
       } else {
         setParticipants([]);
@@ -228,8 +354,12 @@ export default function ERaporExtracurricularPage() {
       }
     } catch (error: any) {
       console.error("Error loading extracurricular assessments:", error);
-      setLoadError(error?.message || "Gagal memuat data peserta ekstrakurikuler.");
-      toast(error?.message || "Gagal memuat data peserta ekstrakurikuler.", "error");
+      const msg = formatExtracurricularUiError(
+        error,
+        "Gagal memuat data peserta ekstrakurikuler."
+      );
+      setLoadError(msg);
+      toast(msg, "error");
     } finally {
       setIsLoadingData(false);
     }
@@ -237,20 +367,34 @@ export default function ERaporExtracurricularPage() {
 
   useEffect(() => {
     loadPeriodData();
-  }, [selectedAcademicYearId, selectedSemesterId, selectedEkskulId, selectedClassFilter, isWakasisOrAdmin]);
+  }, [
+    user?.uid,
+    selectedAcademicYearId,
+    selectedSemesterId,
+    selectedEkskulId,
+    selectedClassFilter,
+    isWakasisOrAdmin,
+    isResolvingTeacherIdentity,
+    isHomeroomOnlyForSelectedActivity,
+    homeroomClasses.length,
+    manageableExtracurriculars.length
+  ]);
 
   const isPeriodOpen = settings?.isOpen !== false;
   const canEditSelectedActivity = useMemo(() => {
     if (!selectedEkskul) return false;
     if (isWakasisOrAdmin) return true;
-    return isPeriodOpen && isUserAssignedToExtracurricular(selectedEkskul, user);
-  }, [selectedEkskul, isWakasisOrAdmin, isPeriodOpen, user]);
+    return isPeriodOpen && (isPjOfSelectedActivity || isHomeroomTeacher);
+  }, [selectedEkskul, isWakasisOrAdmin, isPeriodOpen, isPjOfSelectedActivity, isHomeroomTeacher]);
 
   // Candidate students for adding into current extracurricular (not already in participants list)
   const availableStudentsToAdd = useMemo(() => {
     const existingIds = new Set(participants.map((p) => p.studentId));
     return allStudents.filter((s) => {
       if (!s.id || existingIds.has(s.id)) return false;
+      if (isHomeroomOnlyForSelectedActivity && !homeroomClassIds.has(s.classId || "")) {
+        return false;
+      }
       if (addClassFilter && s.classId !== addClassFilter) return false;
       if (studentSearchQuery.trim()) {
         const q = studentSearchQuery.toLowerCase();
@@ -262,12 +406,16 @@ export default function ERaporExtracurricularPage() {
       }
       return true;
     });
-  }, [allStudents, participants, addClassFilter, studentSearchQuery]);
+  }, [allStudents, participants, isHomeroomOnlyForSelectedActivity, homeroomClassIds, addClassFilter, studentSearchQuery]);
 
   const handleAddParticipant = async (student: Student) => {
     if (!selectedEkskul || !selectedAcademicYearId || !selectedSemesterId || !student.id) return;
     if (!canEditSelectedActivity) {
       toast("Periode pengisian ditutup atau Anda tidak ditugaskan pada ekskul ini.", "error");
+      return;
+    }
+    if (isHomeroomOnlyForSelectedActivity && !homeroomClassIds.has(student.classId || "")) {
+      toast("Wali Kelas hanya dapat menambahkan santri dari kelas tanggung jawabnya.", "error");
       return;
     }
     const cls = classes.find((c) => c.id === student.classId);
@@ -280,9 +428,18 @@ export default function ERaporExtracurricularPage() {
           className: cls?.name || student.className || "",
           extracurricularId: selectedEkskul.id!,
           extracurricularName: selectedEkskul.name,
-          pembinaId: selectedEkskul.penanggungJawabId || selectedEkskul.pembinaId || user?.uid || "",
-          pembinaName: selectedEkskul.penanggungJawabName || selectedEkskul.pembinaName || user?.name || "",
-          penanggungJawabUid: selectedEkskul.penanggungJawabUid || user?.uid || "",
+          pembinaId:
+            selectedEkskul.penanggungJawabId ||
+            selectedEkskul.pembinaId ||
+            (isHomeroomOnlyForSelectedActivity ? "" : user?.uid || ""),
+          pembinaName:
+            selectedEkskul.penanggungJawabName ||
+            selectedEkskul.pembinaName ||
+            (isHomeroomOnlyForSelectedActivity ? "" : user?.name || ""),
+          penanggungJawabUid:
+            selectedEkskul.penanggungJawabUid ||
+            (isHomeroomOnlyForSelectedActivity ? "" : user?.uid || ""),
+          preserveOwnerFields: isHomeroomOnlyForSelectedActivity,
           studentId: student.id,
           studentName: student.name,
           studentNis: student.nis || "",
@@ -294,14 +451,14 @@ export default function ERaporExtracurricularPage() {
           validationStatus: "DRAFT"
         },
         user?.uid || "",
-        user?.name || "Penanggung Jawab"
+        user?.name || (isHomeroomOnlyForSelectedActivity ? "Wali Kelas" : "Penanggung Jawab")
       );
       setParticipants((prev) =>
         [...prev, saved].sort((a, b) => (a.studentName || "").localeCompare(b.studentName || ""))
       );
       toast(`${student.name} ditambahkan ke ${selectedEkskul.name}. Silakan input nilai huruf.`, "success");
     } catch (error: any) {
-      toast(error?.message || "Gagal menambahkan peserta.", "error");
+      toast(formatExtracurricularUiError(error, "Gagal menambahkan peserta."), "error");
     }
   };
 
@@ -320,8 +477,16 @@ export default function ERaporExtracurricularPage() {
     targetValidationStatus: ERaporExtracurricularValidationStatus
   ) => {
     if (!selectedEkskul) return;
-    if (!isWakasisOrAdmin && row.validationStatus === "TERVALIDASI") {
-      toast("Data yang sudah divalidasi Wakasis tidak dapat diubah kecuali dikembalikan untuk revisi.", "error");
+    if (
+      !canEditExtracurricularParticipantRow({
+        isWakasisOrAdmin,
+        isPeriodOpen,
+        isPjOfActivity: isPjOfSelectedActivity,
+        homeroomClassIds,
+        row
+      })
+    ) {
+      toast("Anda tidak memiliki hak untuk mengubah data peserta kelas ini atau data sudah divalidasi Wakasis.", "error");
       return;
     }
 
@@ -341,9 +506,21 @@ export default function ERaporExtracurricularPage() {
           className: row.className,
           extracurricularId: row.extracurricularId,
           extracurricularName: row.extracurricularName,
-          pembinaId: row.pembinaId,
-          pembinaName: row.pembinaName,
-          penanggungJawabUid: selectedEkskul.penanggungJawabUid || row.penanggungJawabUid || user?.uid || "",
+          pembinaId:
+            row.pembinaId ||
+            selectedEkskul.penanggungJawabId ||
+            selectedEkskul.pembinaId ||
+            (isHomeroomOnlyForSelectedActivity ? "" : user?.uid || ""),
+          pembinaName:
+            row.pembinaName ||
+            selectedEkskul.penanggungJawabName ||
+            selectedEkskul.pembinaName ||
+            (isHomeroomOnlyForSelectedActivity ? "" : user?.name || ""),
+          penanggungJawabUid:
+            selectedEkskul.penanggungJawabUid ||
+            row.penanggungJawabUid ||
+            (isHomeroomOnlyForSelectedActivity ? "" : user?.uid || ""),
+          preserveOwnerFields: isHomeroomOnlyForSelectedActivity,
           studentId: row.studentId,
           studentName: row.studentName,
           studentNis: row.studentNis,
@@ -354,7 +531,7 @@ export default function ERaporExtracurricularPage() {
           validationStatus: targetValidationStatus
         },
         user?.uid || "",
-        user?.name || "Penanggung Jawab"
+        user?.name || (isHomeroomOnlyForSelectedActivity ? "Wali Kelas" : "Penanggung Jawab")
       );
       setParticipants((prev) => prev.map((p) => (p.studentId === row.studentId ? saved : p)));
       toast(
@@ -371,7 +548,7 @@ export default function ERaporExtracurricularPage() {
         setPeriodAssessments(allPeriod);
       }
     } catch (error: any) {
-      toast(error?.message || "Gagal menyimpan penilaian ekstrakurikuler.", "error");
+      toast(formatExtracurricularUiError(error, "Gagal menyimpan penilaian ekstrakurikuler."), "error");
     } finally {
       setIsSaving(false);
     }
@@ -380,8 +557,17 @@ export default function ERaporExtracurricularPage() {
   const handleBatchSubmitForValidation = async () => {
     if (!selectedEkskul) return;
 
-    const invalidNonEmpty = participants.find((p) => {
-      if (p.validationStatus === "TERVALIDASI") return false;
+    const editableRows = participants.filter((p) =>
+      canEditExtracurricularParticipantRow({
+        isWakasisOrAdmin,
+        isPeriodOpen,
+        isPjOfActivity: isPjOfSelectedActivity,
+        homeroomClassIds,
+        row: p
+      })
+    );
+
+    const invalidNonEmpty = editableRows.find((p) => {
       const trimmed = typeof p.grade === "string" ? p.grade.trim() : "";
       return trimmed.length > 0 && !isValidExtracurricularLetterGrade(trimmed);
     });
@@ -391,11 +577,7 @@ export default function ERaporExtracurricularPage() {
       return;
     }
 
-    const submittable = participants.filter(
-      (p) =>
-        p.validationStatus !== "TERVALIDASI" &&
-        isValidExtracurricularLetterGrade(p.grade)
-    );
+    const submittable = editableRows.filter((p) => isValidExtracurricularLetterGrade(p.grade));
     if (submittable.length === 0) {
       toast("Tidak ada peserta berstatus Draft/Revisi dengan nilai huruf terisi untuk diajukan.", "warning");
       return;
@@ -410,9 +592,21 @@ export default function ERaporExtracurricularPage() {
           className: p.className,
           extracurricularId: p.extracurricularId,
           extracurricularName: p.extracurricularName,
-          pembinaId: p.pembinaId,
-          pembinaName: p.pembinaName,
-          penanggungJawabUid: selectedEkskul.penanggungJawabUid || p.penanggungJawabUid || user?.uid || "",
+          pembinaId:
+            p.pembinaId ||
+            selectedEkskul.penanggungJawabId ||
+            selectedEkskul.pembinaId ||
+            (isHomeroomOnlyForSelectedActivity ? "" : user?.uid || ""),
+          pembinaName:
+            p.pembinaName ||
+            selectedEkskul.penanggungJawabName ||
+            selectedEkskul.pembinaName ||
+            (isHomeroomOnlyForSelectedActivity ? "" : user?.name || ""),
+          penanggungJawabUid:
+            selectedEkskul.penanggungJawabUid ||
+            p.penanggungJawabUid ||
+            (isHomeroomOnlyForSelectedActivity ? "" : user?.uid || ""),
+          preserveOwnerFields: isHomeroomOnlyForSelectedActivity,
           studentId: p.studentId,
           studentName: p.studentName,
           studentNis: p.studentNis,
@@ -423,12 +617,12 @@ export default function ERaporExtracurricularPage() {
           validationStatus: "MENUNGGU_VALIDASI"
         })),
         user?.uid || "",
-        user?.name || "Penanggung Jawab"
+        user?.name || (isHomeroomOnlyForSelectedActivity ? "Wali Kelas" : "Penanggung Jawab")
       );
       toast(`${submittable.length} data peserta berhasil diajukan ke Wakasis untuk validasi.`, "success");
       await loadPeriodData();
     } catch (error: any) {
-      toast(error?.message || "Gagal mengajukan validasi massal.", "error");
+      toast(formatExtracurricularUiError(error, "Gagal mengajukan validasi massal."), "error");
     } finally {
       setIsSaving(false);
     }
@@ -436,8 +630,16 @@ export default function ERaporExtracurricularPage() {
 
   const handleRemoveParticipant = async (row: ERaporExtracurricularAssessment) => {
     if (!row.id) return;
-    if (!isWakasisOrAdmin && row.validationStatus === "TERVALIDASI") {
-      toast("Data yang sudah divalidasi tidak dapat dihapus oleh Penanggung Jawab.", "error");
+    if (
+      !canEditExtracurricularParticipantRow({
+        isWakasisOrAdmin,
+        isPeriodOpen,
+        isPjOfActivity: isPjOfSelectedActivity,
+        homeroomClassIds,
+        row
+      })
+    ) {
+      toast("Data yang sudah divalidasi atau di luar kelas tanggung jawab Anda tidak dapat dihapus.", "error");
       return;
     }
     try {
@@ -445,7 +647,7 @@ export default function ERaporExtracurricularPage() {
       setParticipants((prev) => prev.filter((p) => p.id !== row.id));
       toast(`${row.studentName} dihapus dari peserta ekskul.`, "info");
     } catch (error: any) {
-      toast(error?.message || "Gagal menghapus peserta.", "error");
+      toast(formatExtracurricularUiError(error, "Gagal menghapus peserta."), "error");
     }
   };
 
@@ -463,7 +665,7 @@ export default function ERaporExtracurricularPage() {
       setShowMasterModal(false);
       await loadMasters();
     } catch (error: any) {
-      toast(error?.message || "Gagal menyimpan master ekstrakurikuler.", "error");
+      toast(formatExtracurricularUiError(error, "Gagal menyimpan master ekstrakurikuler."), "error");
     } finally {
       setIsSaving(false);
     }
@@ -495,7 +697,7 @@ export default function ERaporExtracurricularPage() {
       setRevisionNote("");
       await loadPeriodData();
     } catch (error: any) {
-      toast(error?.message || "Gagal memproses validasi.", "error");
+      toast(formatExtracurricularUiError(error, "Gagal memproses validasi."), "error");
     } finally {
       setIsSaving(false);
     }
@@ -525,7 +727,7 @@ export default function ERaporExtracurricularPage() {
       toast(`${waiting.length} penilaian ekstrakurikuler berhasil divalidasi.`, "success");
       await loadPeriodData();
     } catch (error: any) {
-      toast(error?.message || "Gagal memvalidasi massal.", "error");
+      toast(formatExtracurricularUiError(error, "Gagal memvalidasi massal."), "error");
     } finally {
       setIsSaving(false);
     }
@@ -560,7 +762,7 @@ export default function ERaporExtracurricularPage() {
     return counts;
   }, [periodAssessments]);
 
-  if (!isLoadingMaster && !isWakasisOrAdmin && manageableExtracurriculars.length === 0 && !loadError) {
+  if (!isLoadingMaster && (isWakasisOrAdmin || !isResolvingTeacherIdentity) && !isWakasisOrAdmin && !isHomeroomTeacher && manageableExtracurriculars.length === 0 && !loadError) {
     return (
       <div className="min-h-[65vh] flex items-center justify-center p-4">
         <div className="bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-2xl max-w-lg w-full p-8 text-center shadow-lg space-y-4">
@@ -571,7 +773,7 @@ export default function ERaporExtracurricularPage() {
             Belum Ada Penugasan Ekstrakurikuler
           </h2>
           <p className="text-sm text-slate-600 dark:text-zinc-400 leading-relaxed">
-            Anda belum ditugaskan sebagai Penanggung Jawab Ekstrakurikuler oleh Wakasis. Hanya Penanggung Jawab yang ditugaskan atau Wakasis/Admin yang dapat mengelola dan menginput kegiatan ekstrakurikuler.
+            Anda belum ditugaskan sebagai Penanggung Jawab Ekstrakurikuler oleh Wakasis maupun tercatat sebagai Wali Kelas aktif. Hanya Penanggung Jawab yang ditugaskan, Wali Kelas untuk kelas tanggung jawabnya, atau Wakasis/Admin yang dapat mengelola kegiatan ekstrakurikuler.
           </p>
         </div>
       </div>
@@ -696,10 +898,16 @@ export default function ERaporExtracurricularPage() {
                 onChange={(e) => setSelectedClassFilter(e.target.value)}
                 className="w-full text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-lg p-2.5 font-medium"
               >
-                <option value="">Semua Kelas (VII - IX)</option>
-                {classes.map((c) => (
+                {(!isHomeroomOnlyForSelectedActivity || homeroomClasses.length > 1) && (
+                  <option value="">
+                    {isHomeroomOnlyForSelectedActivity
+                      ? "Semua Kelas Tanggung Jawab"
+                      : "Semua Kelas (VII - IX)"}
+                  </option>
+                )}
+                {visibleClassesForFilter.map((c) => (
                   <option key={c.id} value={c.id}>
-                    Kelas {c.name}
+                    Kelas {c.name}{isHomeroomOnlyForSelectedActivity ? " (Wali Kelas)" : ""}
                   </option>
                 ))}
               </select>
@@ -756,6 +964,20 @@ export default function ERaporExtracurricularPage() {
       {/* TAB 1: INPUT PESERTA & NILAI HURUF */}
       {activeTab === "INPUT" && (
         <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm p-5 space-y-4">
+          {isHomeroomOnlyForSelectedActivity && (
+            <div className="p-3.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900 text-indigo-900 dark:text-indigo-200 text-xs flex items-start gap-2.5">
+              <Info className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600 dark:text-indigo-400" />
+              <div>
+                <span className="font-bold">
+                  Mode Input Wali Kelas ({homeroomClasses.map((c) => `Kelas ${c.name}`).join(", ")})
+                </span>
+                <p className="mt-0.5 text-indigo-700 dark:text-indigo-300">
+                  Anda dapat menambah peserta dan menginput atau memperbaiki nilai huruf ekstrakurikuler khusus untuk santri di kelas tanggung jawab Anda. Data santri kelas lain tetap terisolasi.
+                </p>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-bold text-slate-800 dark:text-zinc-100">
@@ -772,7 +994,11 @@ export default function ERaporExtracurricularPage() {
                 disabled={!canEditSelectedActivity || !selectedEkskul}
                 onClick={() => {
                   setStudentSearchQuery("");
-                  setAddClassFilter(selectedClassFilter);
+                  setAddClassFilter(
+                    isHomeroomOnlyForSelectedActivity && homeroomClasses.length === 1
+                      ? homeroomClasses[0].id || ""
+                      : selectedClassFilter
+                  );
                   setShowAddModal(true);
                 }}
                 className="px-3.5 py-2 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white flex items-center gap-1.5"
@@ -823,9 +1049,13 @@ export default function ERaporExtracurricularPage() {
                   {participants.map((row, idx) => {
                     const vStatus = row.validationStatus || "DRAFT";
                     const badge = VALIDATION_BADGES[vStatus] || VALIDATION_BADGES.DRAFT;
-                    const rowLocked =
-                      !canEditSelectedActivity ||
-                      (!isWakasisOrAdmin && vStatus === "TERVALIDASI");
+                    const rowLocked = !canEditExtracurricularParticipantRow({
+                      isWakasisOrAdmin,
+                      isPeriodOpen,
+                      isPjOfActivity: isPjOfSelectedActivity,
+                      homeroomClassIds,
+                      row
+                    });
                     const trimmedGrade = typeof row.grade === "string" ? row.grade.trim() : "";
                     const gradeCheck = validateExtracurricularLetterGrade(trimmedGrade, {
                       allowEmpty: true
@@ -1232,8 +1462,12 @@ export default function ERaporExtracurricularPage() {
                 onChange={(e) => setAddClassFilter(e.target.value)}
                 className="text-xs p-2 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl"
               >
-                <option value="">Semua Kelas</option>
-                {classes.map((c) => (
+                {(!isHomeroomOnlyForSelectedActivity || homeroomClasses.length > 1) && (
+                  <option value="">
+                    {isHomeroomOnlyForSelectedActivity ? "Semua Kelas Tanggung Jawab" : "Semua Kelas"}
+                  </option>
+                )}
+                {visibleClassesForFilter.map((c) => (
                   <option key={c.id} value={c.id}>
                     Kelas {c.name}
                   </option>
