@@ -6,6 +6,7 @@ import {
   ResolvedERaporSheetModel
 } from "../components/ERaporPrintable";
 import { buildRaporPdfFilename, RaporPrintScope, RaporType } from "./raporPrintScopeHelper";
+import { resolveExtracurricularDisplayGrade } from "./extracurricularHelper";
 
 export interface RaporPdfStudentFailure {
   studentId: string;
@@ -402,9 +403,9 @@ async function renderStudentSheetToPdf(
 
     // B. KEGIATAN EKSTRAKURIKULER
     drawSectionTitle("B. Kegiatan Ekstrakurikuler");
-    const ekW1 = 10;
-    const ekW2 = 54;
-    const ekW3 = contentW - ekW1 - ekW2;
+    const ekW1 = 12;
+    const ekW3 = 32;
+    const ekW2 = contentW - ekW1 - ekW3;
 
     const drawEkskulHeader = () => {
       doc.setFillColor(241, 245, 249);
@@ -417,8 +418,8 @@ async function renderStudentSheetToPdf(
       doc.setFontSize(8.1);
       doc.setTextColor(0, 0, 0);
       doc.text("No.", marginX + ekW1 / 2, y + 4.3, { align: "center" });
-      doc.text("Kegiatan Ekstrakurikuler", marginX + ekW1 + 2, y + 4.3);
-      doc.text("Keterangan", marginX + ekW1 + ekW2 + 2, y + 4.3);
+      doc.text("Jenis Ekstrakurikuler", marginX + ekW1 + 2, y + 4.3);
+      doc.text("Nilai", marginX + ekW1 + ekW2 + ekW3 / 2, y + 4.3, { align: "center" });
       y += 6.5;
     };
 
@@ -439,21 +440,12 @@ async function renderStudentSheetToPdf(
         const title = normalizePdfText(
           ek.extracurricularName || ("name" in ek ? ek.name : undefined) || "Ekstrakurikuler"
         );
-        const statusLabel = ek.participationStatus ? `[${normalizePdfText(ek.participationStatus)}] ` : "";
-        const desc = normalizePdfText(ek.progress || "-");
-        const extraNotes =
-          ek.notes && ek.notes.trim() !== "" && ek.notes.trim() !== "-"
-            ? ` (Catatan: ${normalizePdfText(ek.notes)})`
-            : "";
-        const fullDesc = `${statusLabel}${desc}${extraNotes}`;
+        const gradeLabel = normalizePdfText(resolveExtracurricularDisplayGrade(ek));
 
         doc.setFont("helvetica", "bold");
         doc.setFontSize(8);
         const titleLines = doc.splitTextToSize(title, ekW2 - 3.5);
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(7.9);
-        const descLines = doc.splitTextToSize(fullDesc, ekW3 - 3.5);
-        const rowH = Math.max(6.5, Math.max(titleLines.length, descLines.length) * 3.7 + 3.4);
+        const rowH = Math.max(6.5, titleLines.length * 3.7 + 3.4);
 
         if (ensureSpace(rowH)) {
           drawEkskulHeader();
@@ -468,8 +460,8 @@ async function renderStudentSheetToPdf(
         doc.text(String(idx + 1), marginX + ekW1 / 2, y + 4.5, { align: "center" });
         doc.setFont("helvetica", "bold");
         doc.text(titleLines, marginX + ekW1 + 1.8, y + 4.5);
-        doc.setFont("helvetica", "normal");
-        doc.text(descLines, marginX + ekW1 + ekW2 + 1.8, y + 4.5);
+        doc.setFont("helvetica", "bold");
+        doc.text(gradeLabel, marginX + ekW1 + ekW2 + ekW3 / 2, y + 4.5, { align: "center" });
         y += rowH;
       });
     }
@@ -569,7 +561,12 @@ async function renderStudentSheetToPdf(
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8.2);
     doc.text("Mengetahui,", c1, y, { align: "center" });
-    doc.text(`Solok, ${normalizePdfText(model.printDate)}`, c2, y, { align: "center" });
+    doc.text(
+      model.printDate ? `Solok, ${normalizePdfText(model.printDate)}` : "Solok,",
+      c2,
+      y,
+      { align: "center" }
+    );
     doc.text("Mengetahui,", c3, y, { align: "center" });
 
     doc.setFont("helvetica", "bold");
@@ -579,22 +576,27 @@ async function renderStudentSheetToPdf(
     });
     doc.text("Kepala Sekolah", c3, y + 4.2, { align: "center" });
 
-    // Optional Headmaster signature image
-    const headSig = await loadSignatureImage(model.headmasterSignatureUrl, imageCache);
-    if (headSig) {
+    // Optional Homeroom & Headmaster signature images
+    const [homeroomSig, headSig] = await Promise.all([
+      loadSignatureImage(model.homeroomSignatureUrl, imageCache),
+      loadSignatureImage(model.headmasterSignatureUrl, imageCache)
+    ]);
+
+    const drawUmumSigImg = (asset: LoadedImageAsset | null, centerX: number) => {
+      if (!asset) return;
       const maxImgH = 12;
       const maxImgW = 34;
       let drawH = maxImgH;
-      let drawW = drawH * headSig.aspectRatio;
+      let drawW = drawH * asset.aspectRatio;
       if (drawW > maxImgW) {
         drawW = maxImgW;
-        drawH = drawW / headSig.aspectRatio;
+        drawH = drawW / asset.aspectRatio;
       }
       try {
         doc.addImage(
-          headSig.dataUrl,
-          headSig.format,
-          c3 - drawW / 2,
+          asset.dataUrl,
+          asset.format,
+          centerX - drawW / 2,
           y + 6 + (maxImgH - drawH) / 2,
           drawW,
           drawH
@@ -602,7 +604,10 @@ async function renderStudentSheetToPdf(
       } catch {
         // Safe fallback if image data cannot be decoded by jsPDF
       }
-    }
+    };
+
+    drawUmumSigImg(homeroomSig, c2);
+    drawUmumSigImg(headSig, c3);
 
     const nameY = y + 22;
     doc.setDrawColor(0, 0, 0);
@@ -620,10 +625,12 @@ async function renderStudentSheetToPdf(
     doc.text(hrName, c2, nameY, { align: "center" });
     const hrNameW = Math.min(sigColW - 6, doc.getTextWidth(hrName));
     doc.line(c2 - hrNameW / 2, nameY + 0.8, c2 + hrNameW / 2, nameY + 0.8);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text("NIY. -", c2, nameY + 3.8, { align: "center" });
+    if (model.homeroomNipNiy) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.2);
+      doc.setTextColor(100, 116, 139);
+      doc.text(normalizePdfText(model.homeroomNipNiy), c2, nameY + 3.8, { align: "center" });
+    }
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8.2);
@@ -632,12 +639,14 @@ async function renderStudentSheetToPdf(
     doc.text(hmName, c3, nameY, { align: "center" });
     const hmNameW = Math.min(sigColW - 6, doc.getTextWidth(hmName));
     doc.line(c3 - hmNameW / 2, nameY + 0.8, c3 + hmNameW / 2, nameY + 0.8);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text(normalizePdfText(model.headmasterNipNiy || "NIY. -"), c3, nameY + 3.8, {
-      align: "center"
-    });
+    if (model.headmasterNipNiy) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7.2);
+      doc.setTextColor(100, 116, 139);
+      doc.text(normalizePdfText(model.headmasterNipNiy), c3, nameY + 3.8, {
+        align: "center"
+      });
+    }
 
     return;
   }
@@ -776,7 +785,8 @@ async function renderStudentSheetToPdf(
   y += 6;
 
   // C. TANDA TANGAN RAPOR PONDOK (3 KOLOM SEJAJAR: ORANG TUA, KEPALA MADRASAH, PIMPINAN PONDOK)
-  const pondokSigH = 34;
+  const hasPondokDate = Boolean(model.printDate && model.printDate.trim());
+  const pondokSigH = hasPondokDate ? 38 : 34;
   ensureSpace(pondokSigH);
 
   doc.setDrawColor(203, 213, 225);
@@ -792,6 +802,10 @@ async function renderStudentSheetToPdf(
   doc.setTextColor(0, 0, 0);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.2);
+  if (hasPondokDate) {
+    doc.text(`Solok, ${normalizePdfText(model.printDate)}`, c3, y, { align: "center" });
+    y += 4.2;
+  }
   doc.text("Mengetahui,", c1, y, { align: "center" });
   doc.text("Mengetahui,", c2, y, { align: "center" });
   doc.text("Mengesahkan,", c3, y, { align: "center" });
@@ -852,12 +866,14 @@ async function renderStudentSheetToPdf(
   doc.text(kmName, c2, nameY, { align: "center" });
   const kmW = Math.min(sigColW - 6, doc.getTextWidth(kmName));
   doc.line(c2 - kmW / 2, nameY + 0.8, c2 + kmW / 2, nameY + 0.8);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.2);
-  doc.setTextColor(100, 116, 139);
-  doc.text(normalizePdfText(model.headmasterNipNiy || "NIY. -"), c2, nameY + 3.8, {
-    align: "center"
-  });
+  if (model.headmasterNipNiy) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(normalizePdfText(model.headmasterNipNiy), c2, nameY + 3.8, {
+      align: "center"
+    });
+  }
 
   // Pimpinan Pondok
   doc.setFont("helvetica", "bold");
@@ -869,12 +885,14 @@ async function renderStudentSheetToPdf(
   doc.text(ppName, c3, nameY, { align: "center" });
   const ppW = Math.min(sigColW - 6, doc.getTextWidth(ppName));
   doc.line(c3 - ppW / 2, nameY + 0.8, c3 + ppW / 2, nameY + 0.8);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.2);
-  doc.setTextColor(100, 116, 139);
-  doc.text(normalizePdfText(model.pimpinanPondokNipNiy || "NIY. -"), c3, nameY + 3.8, {
-    align: "center"
-  });
+  if (model.pimpinanPondokNipNiy) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(normalizePdfText(model.pimpinanPondokNipNiy), c3, nameY + 3.8, {
+      align: "center"
+    });
+  }
 }
 
 /**

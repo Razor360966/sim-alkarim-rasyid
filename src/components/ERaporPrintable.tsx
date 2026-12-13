@@ -9,8 +9,14 @@ import {
   MusrifStudentDevelopment
 } from "../types/eRapor.types";
 import { normalizeSemesterLabel } from "../utils/gradeLevelHelper";
+import {
+  formatRaporNipNiy,
+  resolveHomeroomSignatoryForClass,
+  resolveReportDateString
+} from "../utils/raporPrintConfigHelper";
 import { safeBiodataString } from "../utils/studentBiodata.utils";
 import { applySubjectOrder } from "../utils/subjectOrderHelper";
+import { resolveExtracurricularDisplayGrade } from "../utils/extracurricularHelper";
 
 export interface SubjectWithScore {
   subjectId?: string;
@@ -31,6 +37,7 @@ export interface PrintableExtracurricularItem {
   id?: string;
   name?: string;
   extracurricularName?: string;
+  grade?: string;
   participationStatus?: string;
   progress?: string;
   notes?: string;
@@ -39,10 +46,13 @@ export interface PrintableExtracurricularItem {
 
 export interface ERaporStudentPrintPayload {
   student: Student | null;
+  classId?: string;
   className: string;
   gradeLevel?: string;
   fase?: string;
+  homeroomTeacherId?: string;
   homeroomTeacherName: string;
+  homeroomTeacherNiy?: string;
   identity: AppConfig | null;
   academicYear: string;
   semester: string;
@@ -120,6 +130,8 @@ export interface ResolvedERaporSheetModel {
   pimpinanPondokNipNiy: string;
   pimpinanPondokSignatureUrl: string;
   homeroomTeacherName: string;
+  homeroomNipNiy: string;
+  homeroomSignatureUrl: string;
   printDate: string;
   hasCustomUmumOrder: boolean;
   effectiveUmum: SubjectWithScore[];
@@ -157,11 +169,7 @@ export function resolveERaporSheetModel(
     extracurriculars = [],
     homeroomNote = null,
     musrifDevelopment = null,
-    printDate = new Date().toLocaleDateString("id-ID", {
-      day: "numeric",
-      month: "long",
-      year: "numeric"
-    }),
+    printDate: rawPrintDate,
     printConfig
   } = payload;
 
@@ -200,7 +208,11 @@ export function resolveERaporSheetModel(
     identity?.principalSignatureUrl ||
     identity?.headmasterSignatureUrl ||
     "";
-  const headmasterNipNiy = identity?.principalNipNiy || "NIY. -";
+  const rawHeadmasterNipNiy =
+    printConfig?.headmasterNipNiy !== undefined
+      ? printConfig.headmasterNipNiy
+      : identity?.principalNipNiy;
+  const headmasterNipNiy = formatRaporNipNiy(rawHeadmasterNipNiy);
 
   const pimpinanPondokTitle =
     printConfig?.pimpinanPondokTitle?.trim() ||
@@ -210,31 +222,47 @@ export function resolveERaporSheetModel(
     printConfig?.pimpinanPondokName?.trim() ||
     identity?.pimpinanPondokName?.trim() ||
     "";
-  const pimpinanPondokNipNiy =
-    printConfig?.pimpinanPondokNipNiy?.trim() ||
-    identity?.pimpinanPondokNipNiy?.trim() ||
-    "";
+  const rawPimpinanPondokNipNiy =
+    printConfig?.pimpinanPondokNipNiy !== undefined
+      ? printConfig.pimpinanPondokNipNiy
+      : identity?.pimpinanPondokNipNiy;
+  const pimpinanPondokNipNiy = formatRaporNipNiy(rawPimpinanPondokNipNiy);
   const pimpinanPondokSignatureUrl =
     printConfig?.pimpinanPondokSignatureUrl ||
     identity?.pimpinanPondokSignatureUrl ||
     "";
+
+  const effectiveClassId = (
+    payload.classId ||
+    payload.verification?.classId ||
+    payload.homeroomNote?.classId ||
+    payload.musrifDevelopment?.classId ||
+    student.classId ||
+    ""
+  ).trim();
+  const homeroomSignatory = resolveHomeroomSignatoryForClass({
+    classId: effectiveClassId,
+    printConfig,
+    homeroomTeacherName,
+    homeroomTeacherNiy: payload.homeroomTeacherNiy
+  });
+  const printDate = resolveReportDateString({
+    reportType,
+    printConfig,
+    fallbackPrintDate: rawPrintDate
+  });
 
   const rawUmum = generalSubjects || umumSubjects || subjectsWithScores || [];
   const rawPondok = pondokSubjects || [];
   const hasCustomUmumOrder = Boolean(
     printConfig?.subjectOrderUmum && printConfig.subjectOrderUmum.length > 0
   );
-  const effectiveUmum = hasCustomUmumOrder
-    ? applySubjectOrder(rawUmum, printConfig?.subjectOrderUmum)
-    : rawUmum;
-  const effectivePondok =
-    printConfig?.subjectOrderPondok && printConfig.subjectOrderPondok.length > 0
-      ? applySubjectOrder(rawPondok, printConfig.subjectOrderPondok)
-      : rawPondok;
+  const effectiveUmum = applySubjectOrder(rawUmum, printConfig?.subjectOrderUmum);
+  const effectivePondok = applySubjectOrder(rawPondok, printConfig?.subjectOrderPondok);
 
   const groupA = hasCustomUmumOrder
     ? effectiveUmum
-    : effectiveUmum.filter((s) => s.group === "A" || !s.group);
+    : effectiveUmum.filter((s) => s.group !== "B" && s.group !== "C");
   const groupB = hasCustomUmumOrder
     ? []
     : effectiveUmum.filter((s) => s.group === "B" || s.group === "C");
@@ -281,7 +309,9 @@ export function resolveERaporSheetModel(
     pimpinanPondokName,
     pimpinanPondokNipNiy,
     pimpinanPondokSignatureUrl,
-    homeroomTeacherName: homeroomTeacherName || "Wali Kelas",
+    homeroomTeacherName: homeroomSignatory.homeroomTeacherName,
+    homeroomNipNiy: homeroomSignatory.homeroomNipNiy,
+    homeroomSignatureUrl: homeroomSignatory.homeroomSignatureUrl,
     printDate,
     hasCustomUmumOrder,
     effectiveUmum,
@@ -422,6 +452,8 @@ export const ERaporReportSheet: React.FC<ERaporReportSheetProps> = (props) => {
     pimpinanPondokNipNiy,
     pimpinanPondokSignatureUrl,
     homeroomTeacherName,
+    homeroomNipNiy,
+    homeroomSignatureUrl,
     printDate,
     effectiveUmum,
     groupA,
@@ -601,15 +633,15 @@ export const ERaporReportSheet: React.FC<ERaporReportSheetProps> = (props) => {
 
             <table className="rapor-data-table w-full text-xs border-collapse border border-black font-sans table-fixed">
               <colgroup>
-                <col style={{ width: "6%" }} />
-                <col style={{ width: "30%" }} />
-                <col style={{ width: "64%" }} />
+                <col style={{ width: "8%" }} />
+                <col style={{ width: "72%" }} />
+                <col style={{ width: "20%" }} />
               </colgroup>
               <thead>
                 <tr className="bg-slate-100 border-b border-black text-center font-bold">
                   <th className="p-1.5 border-r border-black">No.</th>
-                  <th className="p-1.5 border-r border-black text-left">Kegiatan Ekstrakurikuler</th>
-                  <th className="p-1.5 text-left">Keterangan</th>
+                  <th className="p-1.5 border-r border-black text-left">Jenis Ekstrakurikuler</th>
+                  <th className="p-1.5 text-center">Nilai</th>
                 </tr>
               </thead>
               <tbody>
@@ -625,12 +657,7 @@ export const ERaporReportSheet: React.FC<ERaporReportSheetProps> = (props) => {
                       ek.extracurricularName ||
                       ("name" in ek ? ek.name : undefined) ||
                       "Ekstrakurikuler";
-                    const statusLabel = ek.participationStatus ? `[${ek.participationStatus}] ` : "";
-                    const desc = ek.progress || "-";
-                    const extraNotes =
-                      ek.notes && ek.notes.trim() !== "" && ek.notes.trim() !== "-"
-                        ? ` (Catatan: ${ek.notes.trim()})`
-                        : "";
+                    const gradeText = resolveExtracurricularDisplayGrade(ek);
                     return (
                       <tr
                         key={ek.id || `ek-${idx}`}
@@ -640,10 +667,8 @@ export const ERaporReportSheet: React.FC<ERaporReportSheetProps> = (props) => {
                         <td className="p-1.5 border-r border-black font-semibold align-top break-words">
                           {title}
                         </td>
-                        <td className="p-1.5 text-[11px] leading-snug align-top break-words">
-                          {statusLabel && <span className="font-semibold">{statusLabel}</span>}
-                          {desc}
-                          {extraNotes}
+                        <td className="p-1.5 text-center font-bold align-top">
+                          {gradeText}
                         </td>
                       </tr>
                     );
@@ -706,16 +731,30 @@ export const ERaporReportSheet: React.FC<ERaporReportSheetProps> = (props) => {
           <div className="grid grid-cols-3 gap-3 text-center text-xs font-sans pt-2.5 border-t border-slate-300 rapor-keep-together print:break-inside-avoid">
             <div>
               <p>Mengetahui,</p>
-              <p className="font-semibold mb-12">Orang Tua / Wali Santri</p>
+              <p className="font-semibold mb-1.5">Orang Tua / Wali Santri</p>
+              <div className="h-12 my-0.5"></div>
               <p className="border-b border-black w-36 mx-auto mb-1"></p>
               <p className="text-[10px] text-slate-500">(Tanda Tangan & Nama Terang)</p>
             </div>
 
             <div>
-              <p>Solok, {printDate}</p>
-              <p className="font-semibold mb-12">Wali Kelas {resolvedClassName}</p>
+              <p>{printDate ? `Solok, ${printDate}` : "Solok,"}</p>
+              <p className="font-semibold mb-1.5">Wali Kelas {resolvedClassName}</p>
+              {homeroomSignatureUrl ? (
+                <div className="h-12 flex items-center justify-center my-0.5">
+                  <img
+                    src={homeroomSignatureUrl}
+                    alt={`Tanda Tangan Wali Kelas ${resolvedClassName}`}
+                    className="max-h-12 object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="h-12 my-0.5"></div>
+              )}
               <p className="font-bold underline">{homeroomTeacherName}</p>
-              <p className="text-[10px] text-slate-500">NIY. -</p>
+              {homeroomNipNiy && (
+                <p className="text-[10px] text-slate-500">{homeroomNipNiy}</p>
+              )}
             </div>
 
             <div>
@@ -730,10 +769,12 @@ export const ERaporReportSheet: React.FC<ERaporReportSheetProps> = (props) => {
                   />
                 </div>
               ) : (
-                <div className="h-12"></div>
+                <div className="h-12 my-0.5"></div>
               )}
               <p className="font-bold underline">{headmasterName}</p>
-              <p className="text-[10px] text-slate-500">{headmasterNipNiy}</p>
+              {headmasterNipNiy && (
+                <p className="text-[10px] text-slate-500">{headmasterNipNiy}</p>
+              )}
             </div>
           </div>
         </>
@@ -890,53 +931,66 @@ export const ERaporReportSheet: React.FC<ERaporReportSheetProps> = (props) => {
           </div>
 
           {/* C. TANDA TANGAN RAPOR PONDOK (3 KOLOM SEJAJAR: ORANG TUA, KEPALA MADRASAH, PIMPINAN PONDOK) */}
-          <div className="grid grid-cols-3 gap-3 text-center text-xs font-sans pt-3 border-t border-slate-300 rapor-keep-together print:break-inside-avoid">
-            <div>
-              <p>Mengetahui,</p>
-              <p className="font-semibold mb-1.5">Orang Tua</p>
-              <div className="h-12 my-0.5"></div>
-              <p className="border-b border-black w-32 mx-auto mb-1"></p>
-              <p className="text-[10px] text-slate-500">(Tanda Tangan & Nama Terang)</p>
-            </div>
-
-            <div>
-              <p>Mengetahui,</p>
-              <p className="font-semibold mb-1.5">Kepala Madrasah</p>
-              {headmasterSignatureUrl ? (
-                <div className="h-12 flex items-center justify-center my-0.5">
-                  <img
-                    src={headmasterSignatureUrl}
-                    alt="Tanda Tangan Kepala Madrasah"
-                    className="max-h-12 object-contain"
-                  />
-                </div>
-              ) : (
+          <div className="pt-3 border-t border-slate-300 rapor-keep-together print:break-inside-avoid">
+            {printDate && (
+              <div className="grid grid-cols-3 gap-3 text-center text-xs font-sans mb-0.5">
+                <div></div>
+                <div></div>
+                <p>Solok, {printDate}</p>
+              </div>
+            )}
+            <div className="grid grid-cols-3 gap-3 text-center text-xs font-sans">
+              <div>
+                <p>Mengetahui,</p>
+                <p className="font-semibold mb-1.5">Orang Tua</p>
                 <div className="h-12 my-0.5"></div>
-              )}
-              <p className="font-bold underline">{headmasterName}</p>
-              <p className="text-[10px] text-slate-500">{headmasterNipNiy}</p>
-            </div>
+                <p className="border-b border-black w-32 mx-auto mb-1"></p>
+                <p className="text-[10px] text-slate-500">(Tanda Tangan & Nama Terang)</p>
+              </div>
 
-            <div>
-              <p>Mengesahkan,</p>
-              <p className="font-semibold mb-1.5">{pimpinanPondokTitle}</p>
-              {pimpinanPondokSignatureUrl ? (
-                <div className="h-12 flex items-center justify-center my-0.5">
-                  <img
-                    src={pimpinanPondokSignatureUrl}
-                    alt={`Tanda Tangan ${pimpinanPondokTitle}`}
-                    className="max-h-12 object-contain"
-                  />
-                </div>
-              ) : (
-                <div className="h-12 my-0.5"></div>
-              )}
-              <p className="font-bold underline">
-                {pimpinanPondokName || "........................................"}
-              </p>
-              <p className="text-[10px] text-slate-500">
-                {pimpinanPondokNipNiy || "NIY. -"}
-              </p>
+              <div>
+                <p>Mengetahui,</p>
+                <p className="font-semibold mb-1.5">Kepala Madrasah</p>
+                {headmasterSignatureUrl ? (
+                  <div className="h-12 flex items-center justify-center my-0.5">
+                    <img
+                      src={headmasterSignatureUrl}
+                      alt="Tanda Tangan Kepala Madrasah"
+                      className="max-h-12 object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="h-12 my-0.5"></div>
+                )}
+                <p className="font-bold underline">{headmasterName}</p>
+                {headmasterNipNiy && (
+                  <p className="text-[10px] text-slate-500">{headmasterNipNiy}</p>
+                )}
+              </div>
+
+              <div>
+                <p>Mengesahkan,</p>
+                <p className="font-semibold mb-1.5">{pimpinanPondokTitle}</p>
+                {pimpinanPondokSignatureUrl ? (
+                  <div className="h-12 flex items-center justify-center my-0.5">
+                    <img
+                      src={pimpinanPondokSignatureUrl}
+                      alt={`Tanda Tangan ${pimpinanPondokTitle}`}
+                      className="max-h-12 object-contain"
+                    />
+                  </div>
+                ) : (
+                  <div className="h-12 my-0.5"></div>
+                )}
+                <p className="font-bold underline">
+                  {pimpinanPondokName || "........................................"}
+                </p>
+                {pimpinanPondokNipNiy && (
+                  <p className="text-[10px] text-slate-500">
+                    {pimpinanPondokNipNiy}
+                  </p>
+                )}
+              </div>
             </div>
           </div>
         </>

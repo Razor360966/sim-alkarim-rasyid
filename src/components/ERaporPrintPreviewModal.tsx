@@ -506,9 +506,12 @@ export const ERaporPrintPreviewModal: React.FC<ERaporPrintPreviewModalProps> = (
                     )}
                     <ERaporReportSheet
                       student={entry.student}
+                      classId={entry.classId}
                       className={entry.className}
                       gradeLevel={entry.gradeLevel}
+                      homeroomTeacherId={entry.homeroomTeacherId}
                       homeroomTeacherName={entry.homeroomTeacherName}
+                      homeroomTeacherNiy={entry.homeroomTeacherNiy}
                       identity={entry.identity}
                       academicYear={entry.academicYear}
                       semester={entry.semester}

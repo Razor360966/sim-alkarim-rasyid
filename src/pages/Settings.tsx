@@ -42,12 +42,15 @@ import {
   Printer,
   ArrowUp,
   ArrowDown,
-  Copy
+  Copy,
+  ListOrdered
 } from "lucide-react";
 import { generateDailySchedule, TimelineBlock, minutesToTime, timeToMinutes, getDefaultDailyStructures } from "../utils/scheduleCalculator";
 import { SchoolSettings, BreakTime, RoutineActivity, DailyStructure, DailyActivity, DailyActivityType } from "../types";
 import { TeachingAttendanceSettingsPanel } from "../components/TeachingAttendanceSettingsPanel";
 import { ERaporPrintSettingsPanel } from "../components/ERaporPrintSettingsPanel";
+import { ERaporSubjectOrderPanel } from "../components/ERaporSubjectOrderPanel";
+import { isStrictRaporAdminRole } from "../utils/raporAccess";
 
 const DAYS_OF_WEEK = ["Sabtu", "Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat"];
 
@@ -134,14 +137,15 @@ function checkDailyStructureOverlap(structures: DailyStructure[]): string | null
 }
 
 export default function Settings() {
-  const { user } = useAuth();
+  const { user, activeRole } = useAuth();
   const { toast } = useToast();
   const { identity, updateIdentity } = useSchoolIdentity();
   const { settings: fetchedSettings, isLoading, updateSettings, isUpdating, refetch } = useSchoolSettings();
+  const isStrictAdmin = useMemo(() => isStrictRaporAdminRole(user, activeRole), [user, activeRole]);
 
   // Menu Tabs for sections
   const [activeTab, setActiveTab] = useState<
-    "identitas-sekolah" | "hari-aktif" | "jam-sekolah" | "kegiatan-rutin" | "struktur-harian" | "waktu-istirahat" | "struktur-jp" | "absensi-mengajar" | "hari-libur" | "cetak-rapor" | "simpan" | "riwayat"
+    "identitas-sekolah" | "hari-aktif" | "jam-sekolah" | "kegiatan-rutin" | "struktur-harian" | "waktu-istirahat" | "struktur-jp" | "absensi-mengajar" | "hari-libur" | "cetak-rapor" | "urutan-mapel" | "simpan" | "riwayat"
   >("identitas-sekolah");
 
   // School Identity form state
@@ -959,6 +963,7 @@ export default function Settings() {
     ...(canAccessTeachingSettings ? [{ id: "absensi-mengajar", label: "6. Kebijakan Absensi Mengajar", icon: UserCheck }] : []),
     { id: "hari-libur", label: "7. Hari Libur Khusus", icon: ShieldAlert },
     { id: "cetak-rapor", label: "8. Pengaturan Cetak Rapor", icon: Printer },
+    ...(isStrictAdmin ? [{ id: "urutan-mapel" as const, label: "8b. Pengaturan Urutan Mata Pelajaran", icon: ListOrdered }] : []),
     { id: "simpan", label: "9. Simpan Pengaturan", icon: Save },
     { id: "riwayat", label: "10. Riwayat & Rollback", icon: RotateCcw },
   ];
@@ -2271,6 +2276,9 @@ export default function Settings() {
 
               {/* 8. PENGATURAN CETAK RAPOR */}
               {activeTab === "cetak-rapor" && <ERaporPrintSettingsPanel />}
+
+              {/* 8b. PENGATURAN URUTAN MATA PELAJARAN RAPOR (ADMIN ONLY) */}
+              {activeTab === "urutan-mapel" && <ERaporSubjectOrderPanel />}
 
               {/* 9. SIMPAN PENGATURAN */}
               {activeTab === "simpan" && (

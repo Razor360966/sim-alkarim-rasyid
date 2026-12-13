@@ -322,6 +322,17 @@ export interface ERaporReportHeaderConfig {
   website?: string;
 }
 
+export interface ERaporHomeroomPrintConfig {
+  classId?: string;
+  className?: string;
+  gradeLevel?: string;
+  homeroomTeacherId?: string;
+  homeroomTeacherName?: string;
+  niy?: string;
+  signatureUrl?: string;
+  updatedAt?: string;
+}
+
 export interface ERaporSettingsConfig {
   tpWeight: number; // default 60
   utsWeight: number; // default 20
@@ -337,12 +348,16 @@ export interface ERaporSettingsConfig {
   // Print settings
   generalReport?: ERaporPaperConfig;
   pesantrenReport?: ERaporPaperConfig;
+  generalReportDate?: string;
+  pesantrenReportDate?: string;
   headmasterName?: string;
+  headmasterNipNiy?: string;
   headmasterSignatureUrl?: string;
   pimpinanPondokName?: string;
   pimpinanPondokTitle?: string;
   pimpinanPondokNipNiy?: string;
   pimpinanPondokSignatureUrl?: string;
+  homeroomPrintSettings?: Record<string, ERaporHomeroomPrintConfig>;
   generalReportHeader?: ERaporReportHeaderConfig;
   pesantrenReportHeader?: ERaporReportHeaderConfig;
 

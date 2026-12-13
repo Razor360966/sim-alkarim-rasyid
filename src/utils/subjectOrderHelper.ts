@@ -38,11 +38,26 @@ export function filterActiveSubjects(subjects: Subject[]): Subject[] {
   });
 }
 
+export function sanitizeSubjectOrderIds(ids?: string[] | null): string[] {
+  if (!Array.isArray(ids)) return [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const rawId of ids) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      cleaned.push(id);
+    }
+  }
+  return cleaned;
+}
+
 /**
  * Applies Admin's manual subject order without alphabetical override.
  * - Items whose ID appears in `configuredOrderIds` come first in exact saved order.
  * - New or historical/inactive subjects not present in `configuredOrderIds` are appended safely
  *   at the end in deterministic order (preserving original relative order / fallback name).
+ * - Deduplicates repeated non-empty subject IDs while preserving all distinct subjects.
  * - If `configuredOrderIds` is empty or undefined, items are returned unchanged in original order.
  */
 export function applySubjectOrder<T extends OrderableSubjectItem>(
@@ -50,26 +65,32 @@ export function applySubjectOrder<T extends OrderableSubjectItem>(
   configuredOrderIds?: string[] | null
 ): T[] {
   if (!items || items.length === 0) return [];
-  if (!configuredOrderIds || configuredOrderIds.length === 0) {
-    return [...items];
+
+  const seenItemIds = new Set<string>();
+  const dedupedItems: T[] = [];
+  for (const item of items) {
+    const id = extractSubjectId(item);
+    if (id) {
+      if (seenItemIds.has(id)) continue;
+      seenItemIds.add(id);
+    }
+    dedupedItems.push(item);
+  }
+
+  const sanitizedIds = sanitizeSubjectOrderIds(configuredOrderIds);
+  if (sanitizedIds.length === 0) {
+    return dedupedItems;
   }
 
   const orderIndex = new Map<string, number>();
-  configuredOrderIds.forEach((rawId) => {
-    const id = (rawId || "").trim();
-    if (id && !orderIndex.has(id)) {
-      orderIndex.set(id, orderIndex.size);
-    }
+  sanitizedIds.forEach((id, idx) => {
+    orderIndex.set(id, idx);
   });
-
-  if (orderIndex.size === 0) {
-    return [...items];
-  }
 
   const ordered: Array<{ item: T; rank: number }> = [];
   const unordered: T[] = [];
 
-  for (const item of items) {
+  for (const item of dedupedItems) {
     const id = extractSubjectId(item);
     if (id && orderIndex.has(id)) {
       ordered.push({ item, rank: orderIndex.get(id)! });

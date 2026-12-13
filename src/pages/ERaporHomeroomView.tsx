@@ -526,6 +526,7 @@ export default function ERaporHomeroomView() {
 
       const enrichedReports: ERaporPreviewReportEntry[] = compiled.reports.map((entry) => ({
         ...entry,
+        classId: entry.classId || selectedClassId,
         gradeLevel: entry.gradeLevel || currentClassObj?.gradeLevel || "",
         academicYear: academicYearLabel,
         semester: semesterLabel,

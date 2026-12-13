@@ -10,7 +10,8 @@ import {
   filterActiveSubjects,
   mergeActiveSubjectsForOrdering,
   moveSubjectInList,
-  resolveSubjectBucket
+  resolveSubjectBucket,
+  sanitizeSubjectOrderIds
 } from "../utils/subjectOrderHelper";
 import {
   ArrowDown,
@@ -25,6 +26,10 @@ import {
   ShieldAlert
 } from "lucide-react";
 
+function arraysEqual(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((val, idx) => val === b[idx]);
+}
+
 export const ERaporSubjectOrderPanel: React.FC = () => {
   const { user, activeRole } = useAuth();
   const { toast } = useToast();
@@ -37,8 +42,10 @@ export const ERaporSubjectOrderPanel: React.FC = () => {
   const [pondokList, setPondokList] = useState<Subject[]>([]);
   const [savedUmumIds, setSavedUmumIds] = useState<string[]>([]);
   const [savedPondokIds, setSavedPondokIds] = useState<string[]>([]);
+  const [umumResetPending, setUmumResetPending] = useState<boolean>(false);
+  const [pondokResetPending, setPondokResetPending] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [savingBucket, setSavingBucket] = useState<"UMUM" | "PONDOK" | null>(null);
 
   const loadData = async () => {
     setIsLoading(true);
@@ -48,17 +55,21 @@ export const ERaporSubjectOrderPanel: React.FC = () => {
         eRaporService.getSettings()
       ]);
 
-      const activeSubjects = filterActiveSubjects(allSubjects);
-      const rawUmum = activeSubjects.filter((s) => resolveSubjectBucket(s) === "UMUM");
-      const rawPondok = activeSubjects.filter((s) => resolveSubjectBucket(s) === "PONDOK");
+      const activeReportSubjects = filterActiveSubjects(allSubjects).filter((s) =>
+        isSubjectReportVisible(s)
+      );
+      const rawUmum = activeReportSubjects.filter((s) => resolveSubjectBucket(s) === "UMUM");
+      const rawPondok = activeReportSubjects.filter((s) => resolveSubjectBucket(s) === "PONDOK");
 
-      const orderedUmum = mergeActiveSubjectsForOrdering(rawUmum, settings.subjectOrderUmum);
-      const orderedPondok = mergeActiveSubjectsForOrdering(rawPondok, settings.subjectOrderPondok);
+      const initialSavedUmum = sanitizeSubjectOrderIds(settings.subjectOrderUmum);
+      const initialSavedPondok = sanitizeSubjectOrderIds(settings.subjectOrderPondok);
 
-      setUmumList(orderedUmum);
-      setPondokList(orderedPondok);
-      setSavedUmumIds(settings.subjectOrderUmum || []);
-      setSavedPondokIds(settings.subjectOrderPondok || []);
+      setUmumList(mergeActiveSubjectsForOrdering(rawUmum, initialSavedUmum));
+      setPondokList(mergeActiveSubjectsForOrdering(rawPondok, initialSavedPondok));
+      setSavedUmumIds(initialSavedUmum);
+      setSavedPondokIds(initialSavedPondok);
+      setUmumResetPending(false);
+      setPondokResetPending(false);
     } catch (e: any) {
       console.error("Gagal memuat pengaturan urutan mata pelajaran:", e);
       toast(e?.message || "Gagal memuat daftar mata pelajaran.", "error");
@@ -76,23 +87,23 @@ export const ERaporSubjectOrderPanel: React.FC = () => {
   }, [isAdminUser]);
 
   const currentUmumIds = useMemo(
-    () => umumList.map((s) => s.id).filter(Boolean),
+    () => sanitizeSubjectOrderIds(umumList.map((s) => s.id)),
     [umumList]
   );
   const currentPondokIds = useMemo(
-    () => pondokList.map((s) => s.id).filter(Boolean),
+    () => sanitizeSubjectOrderIds(pondokList.map((s) => s.id)),
     [pondokList]
   );
 
-  const hasUnsavedChanges = useMemo(() => {
-    const umumSame =
-      savedUmumIds.length === currentUmumIds.length &&
-      savedUmumIds.every((id, i) => id === currentUmumIds[i]);
-    const pondokSame =
-      savedPondokIds.length === currentPondokIds.length &&
-      savedPondokIds.every((id, i) => id === currentPondokIds[i]);
-    return !umumSame || !pondokSame;
-  }, [savedUmumIds, currentUmumIds, savedPondokIds, currentPondokIds]);
+  const hasUmumUnsavedChanges = useMemo(() => {
+    if (umumResetPending) return savedUmumIds.length > 0;
+    return !arraysEqual(savedUmumIds, currentUmumIds);
+  }, [umumResetPending, savedUmumIds, currentUmumIds]);
+
+  const hasPondokUnsavedChanges = useMemo(() => {
+    if (pondokResetPending) return savedPondokIds.length > 0;
+    return !arraysEqual(savedPondokIds, currentPondokIds);
+  }, [pondokResetPending, savedPondokIds, currentPondokIds]);
 
   const handleMove = (
     bucket: "UMUM" | "PONDOK",
@@ -101,43 +112,67 @@ export const ERaporSubjectOrderPanel: React.FC = () => {
   ) => {
     if (!isAdminUser) return;
     if (bucket === "UMUM") {
+      setUmumResetPending(false);
       setUmumList((prev) => moveSubjectInList(prev, index, direction));
     } else {
+      setPondokResetPending(false);
       setPondokList((prev) => moveSubjectInList(prev, index, direction));
     }
   };
 
-  const handleResetDefault = () => {
+  const handleResetDefaultBucket = (bucket: "UMUM" | "PONDOK") => {
     if (!isAdminUser) return;
-    setUmumList((prev) => mergeActiveSubjectsForOrdering(prev, []));
-    setPondokList((prev) => mergeActiveSubjectsForOrdering(prev, []));
+    if (bucket === "UMUM") {
+      setUmumList((prev) => mergeActiveSubjectsForOrdering(prev, []));
+      setUmumResetPending(true);
+    } else {
+      setPondokList((prev) => mergeActiveSubjectsForOrdering(prev, []));
+      setPondokResetPending(true);
+    }
   };
 
-  const handleSaveOrder = async () => {
+  const handleSaveBucket = async (bucket: "UMUM" | "PONDOK") => {
     if (!isAdminUser) {
       toast("Hanya Admin yang dapat mengubah dan menyimpan urutan mata pelajaran.", "error");
       return;
     }
-    setIsSaving(true);
+
+    setSavingBucket(bucket);
     try {
-      await eRaporService.saveSettings(
-        {
-          subjectOrderUmum: currentUmumIds,
-          subjectOrderPondok: currentPondokIds
-        },
-        user?.name || "Admin"
-      );
-      setSavedUmumIds(currentUmumIds);
-      setSavedPondokIds(currentPondokIds);
-      toast(
-        "Urutan mata pelajaran Umum & Pondok berhasil disimpan dan langsung berlaku pada cetak rapor!",
-        "success"
-      );
+      if (bucket === "UMUM") {
+        const nextUmumOrder = umumResetPending ? [] : currentUmumIds;
+        await eRaporService.saveSettings(
+          { subjectOrderUmum: nextUmumOrder },
+          user?.name || "Admin"
+        );
+        setSavedUmumIds(nextUmumOrder);
+        setUmumResetPending(false);
+        toast(
+          umumResetPending
+            ? "Urutan mata pelajaran Rapor Umum dikembalikan ke urutan awal dan disimpan."
+            : "Urutan mata pelajaran Rapor Umum berhasil disimpan.",
+          "success"
+        );
+      } else {
+        const nextPondokOrder = pondokResetPending ? [] : currentPondokIds;
+        await eRaporService.saveSettings(
+          { subjectOrderPondok: nextPondokOrder },
+          user?.name || "Admin"
+        );
+        setSavedPondokIds(nextPondokOrder);
+        setPondokResetPending(false);
+        toast(
+          pondokResetPending
+            ? "Urutan mata pelajaran Rapor Pondok dikembalikan ke urutan awal dan disimpan."
+            : "Urutan mata pelajaran Rapor Pondok berhasil disimpan.",
+          "success"
+        );
+      }
     } catch (e: any) {
-      console.error("Gagal menyimpan urutan mata pelajaran:", e);
+      console.error(`Gagal menyimpan urutan mata pelajaran ${bucket}:`, e);
       toast(e?.message || "Gagal menyimpan urutan mata pelajaran.", "error");
     } finally {
-      setIsSaving(false);
+      setSavingBucket(null);
     }
   };
 
@@ -166,41 +201,94 @@ export const ERaporSubjectOrderPanel: React.FC = () => {
     );
   }
 
-  const renderBucketList = (
-    title: string,
-    subtitle: string,
-    bucket: "UMUM" | "PONDOK",
-    items: Subject[],
-    icon: React.ReactNode,
-    accentClass: string
-  ) => (
-    <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 border border-slate-200 dark:border-zinc-800 shadow-sm space-y-4">
-      <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-zinc-800 pb-3">
-        <div className="flex items-center gap-2.5">
-          <div className={`p-2 rounded-xl ${accentClass}`}>{icon}</div>
-          <div>
-            <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100">
-              {title}
-            </h3>
-            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-              {subtitle}
-            </p>
+  const renderBucketList = (params: {
+    title: string;
+    subtitle: string;
+    bucket: "UMUM" | "PONDOK";
+    items: Subject[];
+    savedIds: string[];
+    hasUnsavedChanges: boolean;
+    icon: React.ReactNode;
+    accentClass: string;
+  }) => {
+    const {
+      title,
+      subtitle,
+      bucket,
+      items,
+      savedIds,
+      hasUnsavedChanges,
+      icon,
+      accentClass
+    } = params;
+    const isBucketSaving = savingBucket === bucket;
+    const isAnySaving = savingBucket !== null;
+
+    return (
+      <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 border border-slate-200 dark:border-zinc-800 shadow-sm space-y-4">
+        <div className="flex flex-col gap-3 border-b border-slate-200 dark:border-zinc-800 pb-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className={`p-2 rounded-xl ${accentClass}`}>{icon}</div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100">
+                  {title}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  {subtitle}
+                </p>
+              </div>
+            </div>
+            <span className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 shrink-0">
+              {items.length} Mapel
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleResetDefaultBucket(bucket)}
+              disabled={isAnySaving || items.length === 0}
+              className="px-3 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-700 transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Kembalikan ke Urutan Awal
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSaveBucket(bucket)}
+              disabled={isAnySaving || items.length === 0}
+              className="px-3.5 py-1.5 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {isBucketSaving ? "Menyimpan..." : "Simpan Urutan"}
+            </button>
           </div>
         </div>
-        <span className="text-[11px] font-bold text-slate-500 dark:text-zinc-400">
-          {items.length} Mapel
-        </span>
-      </div>
 
-      {items.length === 0 ? (
-        <div className="p-6 text-center text-xs italic text-slate-500 bg-slate-50 dark:bg-zinc-800/40 rounded-xl border border-dashed border-slate-200 dark:border-zinc-700">
-          Belum ada mata pelajaran aktif pada kelompok ini.
-        </div>
-      ) : (
-        <ol className="space-y-2" aria-label={title}>
-          {items.map((subj, idx) => {
-            const visibleInReport = isSubjectReportVisible(subj);
-            return (
+        {hasUnsavedChanges ? (
+          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-semibold">
+            Perubahan urutan belum disimpan. Klik &quot;Simpan Urutan&quot; untuk menerapkan pada cetak rapor.
+          </div>
+        ) : savedIds.length > 0 ? (
+          <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            Urutan tersimpan permanen dan diterapkan otomatis saat cetak/PDF.
+          </div>
+        ) : (
+          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-zinc-800/50 border border-slate-200 dark:border-zinc-800 text-slate-500 dark:text-zinc-400 text-[11px]">
+            Menggunakan urutan bawaan master mata pelajaran.
+          </div>
+        )}
+
+        {items.length === 0 ? (
+          <div className="p-6 text-center text-xs italic text-slate-500 bg-slate-50 dark:bg-zinc-800/40 rounded-xl border border-dashed border-slate-200 dark:border-zinc-700">
+            Belum ada mata pelajaran aktif pada kelompok ini.
+          </div>
+        ) : (
+          <ol className="space-y-2" aria-label={title}>
+            {items.map((subj, idx) => (
               <li
                 key={subj.id}
                 className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-zinc-800/70 border border-slate-200 dark:border-zinc-700/80"
@@ -217,11 +305,6 @@ export const ERaporSubjectOrderPanel: React.FC = () => {
                       <span>Kode: {subj.code || "-"}</span>
                       <span>• Kelompok {subj.group || "A"}</span>
                       <span>• KKM {subj.kkm ?? 75}</span>
-                      {!visibleInReport && (
-                        <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                          • Tidak tampil di cetak rapor
-                        </span>
-                      )}
                     </div>
                   </div>
                 </div>
@@ -230,7 +313,7 @@ export const ERaporSubjectOrderPanel: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleMove(bucket, idx, "UP")}
-                    disabled={idx === 0}
+                    disabled={idx === 0 || isAnySaving}
                     aria-label={`Naikkan urutan ${subj.name}`}
                     className="p-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
@@ -239,7 +322,7 @@ export const ERaporSubjectOrderPanel: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleMove(bucket, idx, "DOWN")}
-                    disabled={idx === items.length - 1}
+                    disabled={idx === items.length - 1 || isAnySaving}
                     aria-label={`Turunkan urutan ${subj.name}`}
                     className="p-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
                   >
@@ -247,84 +330,53 @@ export const ERaporSubjectOrderPanel: React.FC = () => {
                   </button>
                 </div>
               </li>
-            );
-          })}
-        </ol>
-      )}
-    </div>
-  );
+            ))}
+          </ol>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-5">
-      {/* Action Header */}
-      <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 border border-slate-200 dark:border-zinc-800 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="p-2.5 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 rounded-xl shrink-0">
-            <ListOrdered className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-sm font-bold text-slate-800 dark:text-zinc-100">
-              Urutan Tampilan Mata Pelajaran di Cetak Rapor
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
-              Atur urutan Mata Pelajaran Umum dan Pondok secara terpisah. Perubahan hanya memengaruhi tampilan cetak rapor (tanpa mengubah ID mapel, nilai, KKM, assignment guru, maupun data historis).
-            </p>
-          </div>
+      {/* Header */}
+      <div className="bg-white dark:bg-zinc-900 rounded-2xl p-5 border border-slate-200 dark:border-zinc-800 shadow-sm flex items-start gap-3">
+        <div className="p-2.5 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 rounded-xl shrink-0">
+          <ListOrdered className="w-5 h-5" />
         </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleResetDefault}
-            disabled={isSaving}
-            className="px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-700 transition-colors flex items-center gap-1.5 cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Urutkan Default
-          </button>
-
-          <button
-            type="button"
-            onClick={handleSaveOrder}
-            disabled={isSaving}
-            className="px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-md transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            {isSaving ? "Menyimpan..." : "Simpan Urutan Mapel"}
-          </button>
+        <div>
+          <h2 className="text-sm font-bold text-slate-800 dark:text-zinc-100">
+            Pengaturan Urutan Mata Pelajaran Rapor
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+            Atur dan simpan urutan mata pelajaran pada hasil cetak Rapor Umum dan Rapor Pondok secara terpisah berdasarkan ID mata pelajaran. Pengaturan ini tidak mengubah nilai, KKM, master mapel, maupun pengaturan cetak rapor lainnya.
+          </p>
         </div>
       </div>
 
-      {hasUnsavedChanges ? (
-        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs font-semibold">
-          Terdapat perubahan urutan mata pelajaran yang belum disimpan. Klik &quot;Simpan Urutan Mapel&quot; agar berlaku pada cetak rapor Wali Kelas dan Guru.
-        </div>
-      ) : savedUmumIds.length > 0 || savedPondokIds.length > 0 ? (
-        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          Urutan manual mata pelajaran aktif tersimpan di konfigurasi e-Rapor dan diterapkan otomatis pada cetak rapor.
-        </div>
-      ) : null}
-
       {/* Separate Buckets: Umum & Pondok */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {renderBucketList(
-          "Mata Pelajaran Umum",
-          "Urutan pada Rapor Sekolah / Umum (A4)",
-          "UMUM",
-          umumList,
-          <BookOpen className="w-4 h-4" />,
-          "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-        )}
+        {renderBucketList({
+          title: "Urutan Mapel Rapor Umum",
+          subtitle: "Mata pelajaran kategori UMUM yang tampil di cetak Rapor Umum",
+          bucket: "UMUM",
+          items: umumList,
+          savedIds: savedUmumIds,
+          hasUnsavedChanges: hasUmumUnsavedChanges,
+          icon: <BookOpen className="w-4 h-4" />,
+          accentClass: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+        })}
 
-        {renderBucketList(
-          "Mata Pelajaran Pondok / Kepesantrenan",
-          "Urutan pada Rapor Pondok / Kepesantrenan",
-          "PONDOK",
-          pondokList,
-          <Building2 className="w-4 h-4" />,
-          "bg-amber-500/10 text-amber-600 dark:text-amber-400"
-        )}
+        {renderBucketList({
+          title: "Urutan Mapel Rapor Pondok",
+          subtitle: "Mata pelajaran kategori KEPESANTRENAN/PONDOK yang tampil di cetak Rapor Pondok",
+          bucket: "PONDOK",
+          items: pondokList,
+          savedIds: savedPondokIds,
+          hasUnsavedChanges: hasPondokUnsavedChanges,
+          icon: <Building2 className="w-4 h-4" />,
+          accentClass: "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+        })}
       </div>
     </div>
   );

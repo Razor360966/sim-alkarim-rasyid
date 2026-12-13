@@ -18,6 +18,10 @@ import {
   ERaporExtracurricularValidationStatus
 } from "../types/eRapor.types";
 import { buildExtracurricularAssessmentDocId } from "../utils/docIdHelper";
+import {
+  isValidExtracurricularLetterGrade,
+  validateExtracurricularLetterGrade
+} from "../utils/extracurricularHelper";
 
 const COLLECTION_MASTER = "e_rapor_extracurriculars";
 const COLLECTION_ASSESSMENTS = "e_rapor_extracurricular_assessments";
@@ -70,8 +74,10 @@ export interface SaveParticipatingAssessmentInput {
   studentId: string;
   studentName: string;
   studentNis?: string;
-  participationStatus: ERaporExtracurricularAssessment["participationStatus"];
-  progress: string;
+  grade?: string;
+  allowEmptyGrade?: boolean;
+  participationStatus?: ERaporExtracurricularAssessment["participationStatus"];
+  progress?: string;
   notes?: string;
   validationStatus?: ERaporExtracurricularValidationStatus;
 }
@@ -204,7 +210,7 @@ export const extracurricularService = {
     }
   },
 
-  // Assessments: Save or submit single participating student entry (or batch)
+  // Assessments: Save or submit single participating student entry
   async saveParticipatingAssessment(
     item: SaveParticipatingAssessmentInput,
     actorUid: string,
@@ -219,14 +225,43 @@ export const extracurricularService = {
       );
       const docRef = doc(db, COLLECTION_ASSESSMENTS, docId);
       const existingSnap = await getDoc(docRef);
+      const existingData = existingSnap.exists()
+        ? (existingSnap.data() as ERaporExtracurricularAssessment)
+        : undefined;
       const nowStr = new Date().toISOString();
-      const trimmedProgress = (item.progress || "").trim();
       const nextValidationStatus: ERaporExtracurricularValidationStatus =
         item.validationStatus || "DRAFT";
 
-      if (nextValidationStatus === "MENUNGGU_VALIDASI" && !trimmedProgress) {
-        throw new Error("Keterangan perkembangan santri wajib diisi sebelum diajukan untuk validasi.");
+      const rawGrade =
+        item.grade !== undefined ? item.grade : existingData?.grade || "";
+      const allowEmpty =
+        item.allowEmptyGrade === true && nextValidationStatus !== "MENUNGGU_VALIDASI";
+      const gradeCheck = validateExtracurricularLetterGrade(rawGrade, { allowEmpty });
+      if (!gradeCheck.valid) {
+        throw new Error(
+          gradeCheck.error || "Nilai huruf ekstrakurikuler tidak valid."
+        );
       }
+
+      if (
+        nextValidationStatus === "MENUNGGU_VALIDASI" &&
+        !isValidExtracurricularLetterGrade(gradeCheck.normalized)
+      ) {
+        throw new Error(
+          "Nilai huruf santri wajib diisi sebelum diajukan untuk validasi."
+        );
+      }
+
+      const preservedParticipation: ERaporExtracurricularAssessment["participationStatus"] =
+        item.participationStatus || existingData?.participationStatus || "Aktif";
+      const preservedProgress =
+        item.progress !== undefined
+          ? item.progress.trim()
+          : existingData?.progress || "";
+      const preservedNotes =
+        item.notes !== undefined
+          ? item.notes.trim()
+          : existingData?.notes || "";
 
       const payload: ERaporExtracurricularAssessment = {
         academicYearId: item.academicYearId,
@@ -242,10 +277,13 @@ export const extracurricularService = {
         studentName: item.studentName,
         studentNis: item.studentNis || "",
         isParticipating: true,
-        participationStatus: item.participationStatus || "Aktif",
-        progress: trimmedProgress,
-        notes: (item.notes || "").trim(),
-        status: trimmedProgress.length > 0 ? "LENGKAP" : "BELUM_LENGKAP",
+        grade: gradeCheck.normalized,
+        participationStatus: preservedParticipation,
+        progress: preservedProgress,
+        notes: preservedNotes,
+        status: isValidExtracurricularLetterGrade(gradeCheck.normalized)
+          ? "LENGKAP"
+          : "BELUM_LENGKAP",
         validationStatus: nextValidationStatus,
         ...(nextValidationStatus === "MENUNGGU_VALIDASI"
           ? {
@@ -290,13 +328,26 @@ export const extracurricularService = {
           item.studentId
         );
         const docRef = doc(db, COLLECTION_ASSESSMENTS, docId);
-        const trimmedProgress = (item.progress || "").trim();
         const nextValidationStatus: ERaporExtracurricularValidationStatus =
           item.validationStatus || "DRAFT";
 
-        if (nextValidationStatus === "MENUNGGU_VALIDASI" && !trimmedProgress) {
+        const allowEmpty =
+          item.allowEmptyGrade === true && nextValidationStatus !== "MENUNGGU_VALIDASI";
+        const gradeCheck = validateExtracurricularLetterGrade(item.grade, {
+          allowEmpty
+        });
+        if (!gradeCheck.valid) {
           throw new Error(
-            `Keterangan untuk ${item.studentName} wajib diisi sebelum diajukan untuk validasi.`
+            `${item.studentName}: ${gradeCheck.error || "Nilai huruf tidak valid."}`
+          );
+        }
+
+        if (
+          nextValidationStatus === "MENUNGGU_VALIDASI" &&
+          !isValidExtracurricularLetterGrade(gradeCheck.normalized)
+        ) {
+          throw new Error(
+            `Nilai huruf untuk ${item.studentName} wajib diisi sebelum diajukan untuk validasi.`
           );
         }
 
@@ -314,10 +365,19 @@ export const extracurricularService = {
           studentName: item.studentName,
           studentNis: item.studentNis || "",
           isParticipating: true,
-          participationStatus: item.participationStatus || "Aktif",
-          progress: trimmedProgress,
-          notes: (item.notes || "").trim(),
-          status: trimmedProgress.length > 0 ? "LENGKAP" : "BELUM_LENGKAP",
+          grade: gradeCheck.normalized,
+          ...(item.participationStatus !== undefined
+            ? { participationStatus: item.participationStatus }
+            : {}),
+          ...(item.progress !== undefined
+            ? { progress: item.progress.trim() }
+            : {}),
+          ...(item.notes !== undefined
+            ? { notes: item.notes.trim() }
+            : {}),
+          status: isValidExtracurricularLetterGrade(gradeCheck.normalized)
+            ? "LENGKAP"
+            : "BELUM_LENGKAP",
           validationStatus: nextValidationStatus,
           ...(nextValidationStatus === "MENUNGGU_VALIDASI"
             ? {
@@ -364,8 +424,10 @@ export const extracurricularService = {
         throw new Error("Data ekstrakurikuler santri tidak ditemukan.");
       }
       const existing = snap.data() as ERaporExtracurricularAssessment;
-      if (targetStatus === "TERVALIDASI" && (!existing.progress || existing.progress.trim().length === 0)) {
-        throw new Error("Tidak dapat memvalidasi data karena keterangan perkembangan masih kosong.");
+      if (targetStatus === "TERVALIDASI" && !isValidExtracurricularLetterGrade(existing.grade)) {
+        throw new Error(
+          "Tidak dapat memvalidasi data karena nilai huruf ekstrakurikuler belum diisi atau belum valid."
+        );
       }
 
       const nowStr = new Date().toISOString();

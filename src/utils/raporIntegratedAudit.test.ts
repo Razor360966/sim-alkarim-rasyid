@@ -172,6 +172,7 @@ function buildMockPayload(student: Student): ERaporStudentPrintPayload {
       {
         id: "ek_1",
         extracurricularName: "Panahan",
+        grade: "A",
         participationStatus: "Aktif",
         progress: "Menunjukkan fokus dan kedisiplinan latihan yang baik.",
         validationStatus: "TERVALIDASI"

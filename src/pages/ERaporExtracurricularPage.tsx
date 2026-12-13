@@ -14,6 +14,11 @@ import {
 import { isWakasisManagerRole } from "../utils/raporAccess";
 import { isStudentActive } from "../utils/studentHelper";
 import {
+  isLegacyExtracurricularAssessment,
+  isValidExtracurricularLetterGrade,
+  validateExtracurricularLetterGrade
+} from "../utils/extracurricularHelper";
+import {
   AcademicYear,
   Semester,
   Class,
@@ -281,6 +286,8 @@ export default function ERaporExtracurricularPage() {
           studentId: student.id,
           studentName: student.name,
           studentNis: student.nis || "",
+          grade: "",
+          allowEmptyGrade: true,
           participationStatus: "Aktif",
           progress: "",
           notes: "",
@@ -292,7 +299,7 @@ export default function ERaporExtracurricularPage() {
       setParticipants((prev) =>
         [...prev, saved].sort((a, b) => (a.studentName || "").localeCompare(b.studentName || ""))
       );
-      toast(`${student.name} ditambahkan ke ${selectedEkskul.name}. Silakan isi keterangan.`, "success");
+      toast(`${student.name} ditambahkan ke ${selectedEkskul.name}. Silakan input nilai huruf.`, "success");
     } catch (error: any) {
       toast(error?.message || "Gagal menambahkan peserta.", "error");
     }
@@ -300,7 +307,7 @@ export default function ERaporExtracurricularPage() {
 
   const handleUpdateParticipantField = (
     studentId: string,
-    field: "participationStatus" | "progress" | "notes",
+    field: "grade" | "participationStatus" | "progress" | "notes",
     value: string
   ) => {
     setParticipants((prev) =>
@@ -317,6 +324,13 @@ export default function ERaporExtracurricularPage() {
       toast("Data yang sudah divalidasi Wakasis tidak dapat diubah kecuali dikembalikan untuk revisi.", "error");
       return;
     }
+
+    const gradeCheck = validateExtracurricularLetterGrade(row.grade, { allowEmpty: false });
+    if (!gradeCheck.valid) {
+      toast(gradeCheck.error || "Nilai huruf wajib diisi dengan format yang valid.", "error");
+      return;
+    }
+
     setIsSaving(true);
     try {
       const saved = await extracurricularService.saveParticipatingAssessment(
@@ -333,6 +347,7 @@ export default function ERaporExtracurricularPage() {
           studentId: row.studentId,
           studentName: row.studentName,
           studentNis: row.studentNis,
+          grade: gradeCheck.normalized,
           participationStatus: row.participationStatus,
           progress: row.progress,
           notes: row.notes,
@@ -344,8 +359,8 @@ export default function ERaporExtracurricularPage() {
       setParticipants((prev) => prev.map((p) => (p.studentId === row.studentId ? saved : p)));
       toast(
         targetValidationStatus === "MENUNGGU_VALIDASI"
-          ? `Data ${row.studentName} dikirim ke Wakasis untuk validasi.`
-          : `Draft ${row.studentName} berhasil disimpan.`,
+          ? `Nilai huruf (${gradeCheck.normalized}) ${row.studentName} dikirim ke Wakasis untuk validasi.`
+          : `Draft nilai huruf (${gradeCheck.normalized}) ${row.studentName} berhasil disimpan.`,
         "success"
       );
       if (isWakasisOrAdmin) {
@@ -364,14 +379,25 @@ export default function ERaporExtracurricularPage() {
 
   const handleBatchSubmitForValidation = async () => {
     if (!selectedEkskul) return;
+
+    const invalidNonEmpty = participants.find((p) => {
+      if (p.validationStatus === "TERVALIDASI") return false;
+      const trimmed = typeof p.grade === "string" ? p.grade.trim() : "";
+      return trimmed.length > 0 && !isValidExtracurricularLetterGrade(trimmed);
+    });
+    if (invalidNonEmpty) {
+      const check = validateExtracurricularLetterGrade(invalidNonEmpty.grade);
+      toast(`${invalidNonEmpty.studentName}: ${check.error}`, "error");
+      return;
+    }
+
     const submittable = participants.filter(
       (p) =>
         p.validationStatus !== "TERVALIDASI" &&
-        p.progress &&
-        p.progress.trim().length > 0
+        isValidExtracurricularLetterGrade(p.grade)
     );
     if (submittable.length === 0) {
-      toast("Tidak ada peserta berstatus Draft/Revisi dengan keterangan terisi untuk diajukan.", "warning");
+      toast("Tidak ada peserta berstatus Draft/Revisi dengan nilai huruf terisi untuk diajukan.", "warning");
       return;
     }
     setIsSaving(true);
@@ -390,6 +416,7 @@ export default function ERaporExtracurricularPage() {
           studentId: p.studentId,
           studentName: p.studentName,
           studentNis: p.studentNis,
+          grade: p.grade!.trim(),
           participationStatus: p.participationStatus,
           progress: p.progress,
           notes: p.notes,
@@ -479,12 +506,11 @@ export default function ERaporExtracurricularPage() {
     const waiting = filteredValidationRows.filter(
       (r) =>
         (r.validationStatus === "MENUNGGU_VALIDASI" || r.validationStatus === "DRAFT") &&
-        r.progress &&
-        r.progress.trim().length > 0 &&
+        isValidExtracurricularLetterGrade(r.grade) &&
         r.id
     );
     if (waiting.length === 0) {
-      toast("Tidak ada data menunggu validasi yang siap disetujui.", "warning");
+      toast("Tidak ada data menunggu validasi dengan nilai huruf valid yang siap disetujui.", "warning");
       return;
     }
     setIsSaving(true);
@@ -727,7 +753,7 @@ export default function ERaporExtracurricularPage() {
         )}
       </div>
 
-      {/* TAB 1: INPUT PESERTA & KETERANGAN */}
+      {/* TAB 1: INPUT PESERTA & NILAI HURUF */}
       {activeTab === "INPUT" && (
         <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-sm p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -736,7 +762,7 @@ export default function ERaporExtracurricularPage() {
                 Daftar Santri Peserta: {selectedEkskul?.name || "-"}
               </h2>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Hanya tambahkan santri yang benar-benar mengikuti kegiatan ini. Satu santri dapat mengikuti lebih dari satu ekstrakurikuler. Data baru tampil pada Rapor Sekolah setelah berstatus <strong>Tervalidasi</strong> oleh Wakasis.
+                Hanya tambahkan santri yang benar-benar mengikuti kegiatan ini. Satu santri dapat mengikuti lebih dari satu ekstrakurikuler. Pengampu menginput nilai berupa huruf (misal: A, B, C). Data baru tampil pada Rapor Sekolah setelah berstatus <strong>Tervalidasi</strong> oleh Wakasis.
               </p>
             </div>
 
@@ -787,9 +813,8 @@ export default function ERaporExtracurricularPage() {
                 <thead>
                   <tr className="bg-slate-50 dark:bg-zinc-800/80 border-b border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300">
                     <th className="p-3 w-10 text-center font-bold">No</th>
-                    <th className="p-3 font-bold min-w-[160px]">Nama Santri</th>
-                    <th className="p-3 font-bold w-36">Keaktifan</th>
-                    <th className="p-3 font-bold min-w-[240px]">Keterangan Perkembangan</th>
+                    <th className="p-3 font-bold min-w-[180px]">Nama Santri</th>
+                    <th className="p-3 font-bold min-w-[200px]">Nilai Huruf</th>
                     <th className="p-3 font-bold w-44">Status Validasi</th>
                     <th className="p-3 font-bold text-right w-48">Aksi</th>
                   </tr>
@@ -801,6 +826,11 @@ export default function ERaporExtracurricularPage() {
                     const rowLocked =
                       !canEditSelectedActivity ||
                       (!isWakasisOrAdmin && vStatus === "TERVALIDASI");
+                    const trimmedGrade = typeof row.grade === "string" ? row.grade.trim() : "";
+                    const gradeCheck = validateExtracurricularLetterGrade(trimmedGrade, {
+                      allowEmpty: true
+                    });
+                    const isLegacyRow = isLegacyExtracurricularAssessment(row);
                     return (
                       <tr key={row.id || row.studentId} className="hover:bg-slate-50/50 dark:hover:bg-zinc-800/40 align-top">
                         <td className="p-3 text-center text-slate-400">{idx + 1}</td>
@@ -812,32 +842,38 @@ export default function ERaporExtracurricularPage() {
                             Kelas {row.className || "-"} • NIS: {row.studentNis || "-"}
                           </div>
                         </td>
-                        <td className="p-2.5">
-                          <select
-                            disabled={rowLocked}
-                            value={row.participationStatus}
-                            onChange={(e) =>
-                              handleUpdateParticipantField(row.studentId, "participationStatus", e.target.value)
-                            }
-                            className="w-full text-xs p-2 rounded-lg border bg-white dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 font-semibold disabled:opacity-60"
-                          >
-                            <option value="Sangat Aktif">Sangat Aktif</option>
-                            <option value="Aktif">Aktif</option>
-                            <option value="Cukup">Cukup</option>
-                            <option value="Kurang">Kurang</option>
-                          </select>
-                        </td>
                         <td className="p-2.5 space-y-1.5">
-                          <textarea
-                            rows={2}
-                            disabled={rowLocked}
-                            value={row.progress || ""}
-                            onChange={(e) =>
-                              handleUpdateParticipantField(row.studentId, "progress", e.target.value)
-                            }
-                            placeholder="Tuliskan deskripsi capaian atau keterangan perkembangan santri..."
-                            className="w-full text-xs p-2 rounded-lg border bg-slate-50 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 disabled:opacity-60"
-                          />
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              maxLength={5}
+                              disabled={rowLocked}
+                              value={row.grade || ""}
+                              onChange={(e) =>
+                                handleUpdateParticipantField(row.studentId, "grade", e.target.value)
+                              }
+                              placeholder="Misal: A, B, C"
+                              aria-label={`Nilai huruf ${row.studentName}`}
+                              className={`w-28 text-xs font-bold text-center p-2 rounded-lg border bg-white dark:bg-zinc-900 disabled:opacity-60 ${
+                                trimmedGrade.length > 0 && !gradeCheck.valid
+                                  ? "border-rose-400 text-rose-700 dark:border-rose-600 dark:text-rose-300"
+                                  : "border-slate-200 dark:border-zinc-700 text-slate-800 dark:text-zinc-100"
+                              }`}
+                            />
+                            <span className="text-[10px] text-slate-400">
+                              Input huruf langsung dari pengampu
+                            </span>
+                          </div>
+                          {trimmedGrade.length > 0 && !gradeCheck.valid && (
+                            <p className="text-[10px] text-rose-600 dark:text-rose-400 font-medium">
+                              {gradeCheck.error}
+                            </p>
+                          )}
+                          {isLegacyRow && (
+                            <p className="text-[10px] text-amber-700 dark:text-amber-400 font-medium">
+                              Data lama tersimpan dalam bentuk deskripsi. Silakan isi nilai huruf (data lama tetap aman tersimpan).
+                            </p>
+                          )}
                           {vStatus === "PERLU_REVISI" && row.validationNotes && (
                             <p className="text-[10px] text-rose-600 dark:text-rose-400 font-medium">
                               Catatan Wakasis: "{row.validationNotes}"
@@ -976,7 +1012,7 @@ export default function ERaporExtracurricularPage() {
                     <tr className="bg-slate-50 dark:bg-zinc-800/80 border-b border-slate-200 dark:border-zinc-800">
                       <th className="p-3 font-bold">Ekstrakurikuler</th>
                       <th className="p-3 font-bold">Santri / Kelas</th>
-                      <th className="p-3 font-bold">Keaktifan & Keterangan</th>
+                      <th className="p-3 font-bold">Nilai Huruf</th>
                       <th className="p-3 font-bold">Status</th>
                       <th className="p-3 font-bold text-right">Keputusan Wakasis</th>
                     </tr>
@@ -985,6 +1021,8 @@ export default function ERaporExtracurricularPage() {
                     {filteredValidationRows.map((item) => {
                       const vStatus = item.validationStatus || "DRAFT";
                       const badge = VALIDATION_BADGES[vStatus] || VALIDATION_BADGES.DRAFT;
+                      const hasValidGrade = isValidExtracurricularLetterGrade(item.grade);
+                      const isLegacyItem = isLegacyExtracurricularAssessment(item);
                       return (
                         <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-zinc-800/40 align-top">
                           <td className="p-3 font-bold text-slate-800 dark:text-zinc-100">
@@ -1002,10 +1040,17 @@ export default function ERaporExtracurricularPage() {
                             </div>
                           </td>
                           <td className="p-3 max-w-md">
-                            <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                              [{item.participationStatus}]
-                            </span>{" "}
-                            <span>{item.progress || <em className="text-slate-400">Belum diisi</em>}</span>
+                            {hasValidGrade ? (
+                              <span className="inline-flex items-center justify-center min-w-[2.25rem] px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 font-bold text-xs">
+                                {item.grade!.trim()}
+                              </span>
+                            ) : isLegacyItem ? (
+                              <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                Belum ada nilai huruf (data lama deskripsi)
+                              </span>
+                            ) : (
+                              <em className="text-slate-400">Belum diisi</em>
+                            )}
                             {item.validationNotes && (
                               <div className="text-[10px] text-slate-500 mt-1">
                                 Catatan: {item.validationNotes}
@@ -1022,7 +1067,7 @@ export default function ERaporExtracurricularPage() {
                               {vStatus !== "TERVALIDASI" && (
                                 <button
                                   type="button"
-                                  disabled={isSaving || !item.progress?.trim()}
+                                  disabled={isSaving || !hasValidGrade}
                                   onClick={() => handleValidateSingle(item, "TERVALIDASI")}
                                   className="px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white flex items-center gap-1"
                                 >

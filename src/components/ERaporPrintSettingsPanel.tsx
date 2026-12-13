@@ -1,16 +1,30 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useSchoolIdentity } from "../contexts/SchoolIdentityContext";
 import { eRaporService, DEFAULT_RAPOR_SETTINGS } from "../services/eRapor.service";
 import { semesterService } from "../services/semester.service";
-import { ERaporSettingsConfig, ERaporReportHeaderConfig } from "../types/eRapor.types";
-import { Semester } from "../types";
+import { classService } from "../services/classService";
+import { teacherService } from "../services/teacherService";
+import { academicYearService } from "../services/academicYearService";
+import { isClassInActiveAcademicYear } from "../services/homeroom.service";
+import { isClassStatusActive } from "../utils/homeroomCanonicalBindings";
+import { normalizeGradeLevel, ValidGradeLevel } from "../utils/gradeLevelHelper";
+import {
+  formatIndonesianReportDate,
+  formatRaporNipNiy,
+  MAX_RAPOR_SETTINGS_PAYLOAD_BYTES,
+  validateSignatureImageFile
+} from "../utils/raporPrintConfigHelper";
+import {
+  ERaporSettingsConfig,
+  ERaporHomeroomPrintConfig
+} from "../types/eRapor.types";
+import { AcademicYear, Class, Semester, Teacher } from "../types";
 import { ERaporPrintable } from "./ERaporPrintable";
 import {
   Printer,
-  FileText,
   Save,
   Eye,
   Upload,
@@ -19,12 +33,71 @@ import {
   Building,
   School,
   User,
-  Image as ImageIcon,
+  Users,
   Calendar,
   X,
-  FileCode,
-  ShieldAlert
+  FileCode
 } from "lucide-react";
+
+const GRADE_LEVEL_ORDER: ValidGradeLevel[] = ["VII", "VIII", "IX"];
+
+function compressSignatureImageToBase64(
+  file: File,
+  maxWidth: number = 400,
+  maxHeight: number = 200,
+  quality: number = 0.85
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const rawResult = e.target?.result;
+      if (typeof rawResult !== "string" || !rawResult) {
+        reject(new Error("Berkas gambar gagal dibaca."));
+        return;
+      }
+      if (typeof Image === "undefined" || typeof document === "undefined") {
+        resolve(rawResult);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          let width = img.naturalWidth || img.width;
+          let height = img.naturalHeight || img.height;
+          if (!width || !height) {
+            reject(new Error("Dimensi gambar tidak valid."));
+            return;
+          }
+          if (width > maxWidth || height > maxHeight) {
+            const ratio = Math.min(maxWidth / width, maxHeight / height);
+            width = Math.max(1, Math.round(width * ratio));
+            height = Math.max(1, Math.round(height * ratio));
+          }
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(rawResult);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const mimeType =
+            file.type === "image/png" || /\.png$/i.test(file.name)
+              ? "image/png"
+              : "image/jpeg";
+          resolve(canvas.toDataURL(mimeType, quality));
+        } catch {
+          reject(new Error("Gagal memproses gambar tanda tangan."));
+        }
+      };
+      img.onerror = () => reject(new Error("File gambar rusak atau format tidak didukung."));
+      img.src = rawResult;
+    };
+    reader.onerror = () => reject(new Error("Gagal membaca berkas gambar."));
+    reader.readAsDataURL(file);
+  });
+}
 
 export const ERaporPrintSettingsPanel: React.FC = () => {
   const { user } = useAuth();
@@ -33,7 +106,11 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
 
   const [config, setConfig] = useState<ERaporSettingsConfig>(DEFAULT_RAPOR_SETTINGS);
   const [semesters, setSemesters] = useState<Semester[]>([]);
+  const [classes, setClasses] = useState<Class[]>([]);
+  const [teachers, setTeachers] = useState<Teacher[]>([]);
+  const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [selectedSemesterId, setSelectedSemesterId] = useState<string>("");
+  const [previewClassId, setPreviewClassId] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [showPreviewModal, setShowPreviewModal] = useState<boolean>(false);
@@ -55,13 +132,25 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
     async function loadData() {
       setIsLoading(true);
       try {
-        const [fetchedConfig, fetchedSemesters] = await Promise.all([
+        const [
+          fetchedConfig,
+          fetchedSemesters,
+          fetchedClasses,
+          fetchedTeachers,
+          fetchedAcademicYears
+        ] = await Promise.all([
           eRaporService.getSettings(),
-          semesterService.getSemesters()
+          semesterService.getSemesters(),
+          classService.getClasses().catch(() => [] as Class[]),
+          teacherService.getTeachers().catch(() => [] as Teacher[]),
+          academicYearService.getAcademicYears().catch(() => [] as AcademicYear[])
         ]);
 
         setConfig(fetchedConfig);
         setSemesters(fetchedSemesters);
+        setClasses(fetchedClasses);
+        setTeachers(fetchedTeachers);
+        setAcademicYears(fetchedAcademicYears);
 
         const activeSem = fetchedSemesters.find((s) => s.isActive) || fetchedSemesters[0];
         if (activeSem) {
@@ -78,24 +167,76 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
     loadData();
   }, []);
 
+  const activeClassesForRapor = useMemo(() => {
+    const activeStatusOnly = classes.filter((c) => isClassStatusActive(c));
+    const activeYear = academicYears.find((y) => y.isActive) || null;
+    const yearScoped = activeYear
+      ? activeStatusOnly.filter((c) => isClassInActiveAcademicYear(c, activeYear))
+      : activeStatusOnly;
+    return yearScoped.length > 0 ? yearScoped : activeStatusOnly;
+  }, [classes, academicYears]);
+
+  const classesByGrade = useMemo(() => {
+    const grouped: Record<ValidGradeLevel, Class[]> = {
+      VII: [],
+      VIII: [],
+      IX: []
+    };
+    activeClassesForRapor.forEach((cls) => {
+      const fromGrade = normalizeGradeLevel(cls.gradeLevel);
+      const resolved =
+        fromGrade !== "INVALID_GRADE_LEVEL" ? fromGrade : normalizeGradeLevel(cls.name);
+      if (resolved !== "INVALID_GRADE_LEVEL") {
+        grouped[resolved].push(cls);
+      }
+    });
+    return grouped;
+  }, [activeClassesForRapor]);
+
+  useEffect(() => {
+    if (!previewClassId && activeClassesForRapor.length > 0) {
+      setPreviewClassId(activeClassesForRapor[0].id);
+    }
+  }, [activeClassesForRapor, previewClassId]);
+
+  const resolveTeacherForClass = (cls: Class): Teacher | undefined => {
+    const tid = (cls.homeroomTeacherId || cls.waliKelasId || "").trim();
+    if (!tid) return undefined;
+    return teachers.find(
+      (t) => t.id === tid || t.teacherId === tid || t.userId === tid
+    );
+  };
+
   const handleSave = async () => {
     setIsSaving(true);
     try {
-      await eRaporService.saveSettings(
-        {
-          generalReport: config.generalReport,
-          pesantrenReport: config.pesantrenReport,
-          generalReportHeader: config.generalReportHeader,
-          pesantrenReportHeader: config.pesantrenReportHeader,
-          headmasterName: config.headmasterName,
-          headmasterSignatureUrl: config.headmasterSignatureUrl,
-          pimpinanPondokName: config.pimpinanPondokName || "",
-          pimpinanPondokTitle: config.pimpinanPondokTitle || "Pimpinan Pondok",
-          pimpinanPondokNipNiy: config.pimpinanPondokNipNiy || "",
-          pimpinanPondokSignatureUrl: config.pimpinanPondokSignatureUrl || ""
-        },
-        user?.name || "Admin"
-      );
+      const payloadToSave: Partial<ERaporSettingsConfig> = {
+        generalReport: config.generalReport,
+        pesantrenReport: config.pesantrenReport,
+        generalReportDate: config.generalReportDate || "",
+        pesantrenReportDate: config.pesantrenReportDate || "",
+        generalReportHeader: config.generalReportHeader,
+        pesantrenReportHeader: config.pesantrenReportHeader,
+        headmasterName: config.headmasterName,
+        headmasterNipNiy: config.headmasterNipNiy ?? "",
+        headmasterSignatureUrl: config.headmasterSignatureUrl,
+        pimpinanPondokName: config.pimpinanPondokName || "",
+        pimpinanPondokTitle: config.pimpinanPondokTitle || "Pimpinan Pondok",
+        pimpinanPondokNipNiy: config.pimpinanPondokNipNiy || "",
+        pimpinanPondokSignatureUrl: config.pimpinanPondokSignatureUrl || "",
+        homeroomPrintSettings: config.homeroomPrintSettings || {}
+      };
+
+      const payloadBytes = new TextEncoder().encode(JSON.stringify(payloadToSave)).length;
+      if (payloadBytes > MAX_RAPOR_SETTINGS_PAYLOAD_BYTES) {
+        toast(
+          "Ukuran total gambar tanda tangan terlalu besar untuk disimpan. Gunakan gambar PNG/JPG yang lebih ringkas.",
+          "error"
+        );
+        return;
+      }
+
+      await eRaporService.saveSettings(payloadToSave, user?.name || "Admin");
 
       // Also sync school identity SSOT
       await updateIdentity({
@@ -107,6 +248,7 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
               headmasterSignatureUrl: config.headmasterSignatureUrl
             }
           : {}),
+        principalNipNiy: config.headmasterNipNiy ?? "",
         pimpinanPondokName: config.pimpinanPondokName || "",
         pimpinanPondokTitle: config.pimpinanPondokTitle || "Pimpinan Pondok",
         pimpinanPondokNipNiy: config.pimpinanPondokNipNiy || "",
@@ -122,30 +264,30 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
     }
   };
 
-  const handleSignatureUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleSignatureUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
-    if (!file.type.match(/image\/(png|jpeg|jpg)/i)) {
-      toast("Format file harus PNG, JPG, atau JPEG.", "error");
+    const validation = validateSignatureImageFile(file);
+    if (!validation.valid) {
+      toast(validation.error || "File tidak valid.", "error");
+      inputEl.value = "";
       return;
     }
 
-    if (file.size > 2 * 1024 * 1024) {
-      toast("Ukuran file maksimal 2MB.", "error");
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const dataUrl = event.target?.result as string;
+    try {
+      const dataUrl = await compressSignatureImageToBase64(file);
       setConfig((prev) => ({
         ...prev,
         headmasterSignatureUrl: dataUrl
       }));
       toast("Tanda tangan Kepala Sekolah berhasil diunggah!", "success");
-    };
-    reader.readAsDataURL(file);
+    } catch (err: any) {
+      toast(err?.message || "Gagal memproses tanda tangan Kepala Sekolah. Gambar lama dipertahankan.", "error");
+    } finally {
+      inputEl.value = "";
+    }
   };
 
   const handleRemoveSignature = () => {
@@ -156,30 +298,30 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
     toast("Tanda tangan Kepala Sekolah telah dihapus.", "info");
   };
 
-  const handlePimpinanSignatureUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handlePimpinanSignatureUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
-    if (!file.type.match(/image\/(png|jpeg|jpg)/i)) {
-      toast("Format file harus PNG, JPG, atau JPEG.", "error");
+    const validation = validateSignatureImageFile(file);
+    if (!validation.valid) {
+      toast(validation.error || "File tidak valid.", "error");
+      inputEl.value = "";
       return;
     }
 
-    if (file.size > 2 * 1024 * 1024) {
-      toast("Ukuran file maksimal 2MB.", "error");
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const dataUrl = event.target?.result as string;
+    try {
+      const dataUrl = await compressSignatureImageToBase64(file);
       setConfig((prev) => ({
         ...prev,
         pimpinanPondokSignatureUrl: dataUrl
       }));
       toast("Tanda tangan Pimpinan Pondok berhasil diunggah!", "success");
-    };
-    reader.readAsDataURL(file);
+    } catch (err: any) {
+      toast(err?.message || "Gagal memproses tanda tangan Pimpinan Pondok. Gambar lama dipertahankan.", "error");
+    } finally {
+      inputEl.value = "";
+    }
   };
 
   const handleRemovePimpinanSignature = () => {
@@ -190,7 +332,77 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
     toast("Tanda tangan Pimpinan Pondok telah dihapus.", "info");
   };
 
+  const updateHomeroomClassConfig = (
+    cls: Class,
+    patch: Partial<ERaporHomeroomPrintConfig>
+  ) => {
+    const classId = cls.id || cls.classId || "";
+    if (!classId) return;
+    setConfig((prev) => {
+      const currentMap = prev.homeroomPrintSettings || {};
+      const existing = currentMap[classId] || {};
+      return {
+        ...prev,
+        homeroomPrintSettings: {
+          ...currentMap,
+          [classId]: {
+            ...existing,
+            classId,
+            className: cls.name || existing.className || "",
+            gradeLevel: cls.gradeLevel || existing.gradeLevel || "",
+            homeroomTeacherId:
+              cls.homeroomTeacherId || cls.waliKelasId || existing.homeroomTeacherId || "",
+            homeroomTeacherName:
+              cls.homeroomTeacherName || cls.waliKelasName || existing.homeroomTeacherName || "",
+            ...patch,
+            updatedAt: new Date().toISOString()
+          }
+        }
+      };
+    });
+  };
+
+  const handleHomeroomSignatureUpload = async (
+    cls: Class,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    if (!file) return;
+
+    const validation = validateSignatureImageFile(file);
+    if (!validation.valid) {
+      toast(validation.error || "File tanda tangan tidak valid.", "error");
+      inputEl.value = "";
+      return;
+    }
+
+    try {
+      const dataUrl = await compressSignatureImageToBase64(file);
+      updateHomeroomClassConfig(cls, { signatureUrl: dataUrl });
+      toast(`Tanda tangan Wali Kelas ${cls.name} berhasil diunggah!`, "success");
+    } catch (err: any) {
+      toast(
+        err?.message ||
+          `Gagal memproses tanda tangan Wali Kelas ${cls.name}. Gambar sebelumnya tetap dipertahankan.`,
+        "error"
+      );
+    } finally {
+      inputEl.value = "";
+    }
+  };
+
+  const handleRemoveHomeroomSignature = (cls: Class) => {
+    updateHomeroomClassConfig(cls, { signatureUrl: "" });
+    toast(`Tanda tangan Wali Kelas ${cls.name} telah dihapus.`, "info");
+  };
+
   const activeSemesterObj = semesters.find((s) => s.id === selectedSemesterId);
+  const previewClassObj =
+    activeClassesForRapor.find((c) => c.id === previewClassId) || activeClassesForRapor[0];
+  const previewMatchedTeacher = previewClassObj
+    ? resolveTeacherForClass(previewClassObj)
+    : undefined;
 
   // Sample Mock Student for Live Print Preview
   const mockStudent = {
@@ -222,8 +434,8 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
   ];
 
   const mockExtracurriculars = [
-    { name: "Pramuka", extracurricularName: "Pramuka", participationStatus: "Aktif" as const, progress: "Aktif dalam perkemahan dan kecakapan keanggotaan." },
-    { name: "Panahan", extracurricularName: "Panahan", participationStatus: "Aktif" as const, progress: "Menunjukkan teknik memanah fokus jarak 15m dengan baik." }
+    { name: "Pramuka", extracurricularName: "Pramuka", grade: "A", participationStatus: "Aktif" as const, progress: "Aktif dalam perkemahan dan kecakapan keanggotaan." },
+    { name: "Panahan", extracurricularName: "Panahan", grade: "B", participationStatus: "Aktif" as const, progress: "Menunjukkan teknik memanah fokus jarak 15m dengan baik." }
   ];
 
   if (isLoading) {
@@ -299,16 +511,25 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
             <h4 className="font-bold text-emerald-400 text-xs">RAPOR UMUM</h4>
             <p>Ukuran     : <span className="font-bold text-white">{genPaper.paperSize}</span></p>
             <p>Orientasi  : <span className="font-bold text-white uppercase">{genPaper.orientation}</span></p>
+            <p>Tanggal    : <span className="text-white">{formatIndonesianReportDate(config.generalReportDate) || "– Belum diatur"}</span></p>
             <p>Kop        : <span className="text-white">{genHeader.institutionName || "Kop Sekolah"}</span></p>
             <p>TTD Kepsek : <span className="text-emerald-300">{config.headmasterSignatureUrl ? "✓ Ada" : "– Belum diunggah"}</span></p>
+            <p>
+              TTD Wali   :{" "}
+              <span className="text-emerald-300">
+                {activeClassesForRapor.filter((c) => Boolean(config.homeroomPrintSettings?.[c.id]?.signatureUrl)).length} / {activeClassesForRapor.length} Kelas
+              </span>
+            </p>
           </div>
 
           <div className="bg-indigo-900/40 dark:bg-zinc-800/50 p-3 rounded-xl border border-indigo-800/50 dark:border-zinc-700 space-y-1">
             <h4 className="font-bold text-amber-400 text-xs">RAPOR KEPESANTRENAN</h4>
             <p>Ukuran     : <span className="font-bold text-white">{pesPaper.paperSize}</span></p>
             <p>Orientasi  : <span className="font-bold text-white uppercase">{pesPaper.orientation}</span></p>
+            <p>Tanggal    : <span className="text-white">{formatIndonesianReportDate(config.pesantrenReportDate) || "– Belum diatur"}</span></p>
             <p>Kop        : <span className="text-white">{pesHeader.institutionName || "Kop Kepesantrenan"}</span></p>
             <p>TTD Kepsek : <span className="text-emerald-300">{config.headmasterSignatureUrl ? "✓ Ada" : "– Belum diunggah"}</span></p>
+            <p>TTD Pimp.  : <span className="text-amber-300">{config.pimpinanPondokSignatureUrl ? "✓ Ada" : "– Belum diunggah"}</span></p>
           </div>
         </div>
       </div>
@@ -393,6 +614,51 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
                 </div>
               </div>
             </div>
+          </div>
+
+          {/* Tanggal Rapor Umum */}
+          <div className="space-y-1.5 pt-1">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="general-report-date-input"
+                className="text-xs font-bold text-slate-700 dark:text-zinc-300"
+              >
+                Tanggal Rapor Umum (Opsional)
+              </label>
+              {config.generalReportDate && (
+                <button
+                  type="button"
+                  onClick={() => setConfig((prev) => ({ ...prev, generalReportDate: "" }))}
+                  className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                >
+                  Kosongkan
+                </button>
+              )}
+            </div>
+            <input
+              id="general-report-date-input"
+              type="date"
+              value={config.generalReportDate || ""}
+              onChange={(e) =>
+                setConfig((prev) => ({
+                  ...prev,
+                  generalReportDate: e.target.value
+                }))
+              }
+              className="w-full p-2.5 text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-medium text-slate-800 dark:text-zinc-100"
+            />
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+              {config.generalReportDate ? (
+                <>
+                  Ditampilkan di Rapor Umum:{" "}
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    {formatIndonesianReportDate(config.generalReportDate)}
+                  </strong>
+                </>
+              ) : (
+                "Jika dikosongkan, tanggal penerbitan Rapor Umum tidak diisi otomatis oleh tanggal komputer."
+              )}
+            </p>
           </div>
 
           {/* Kop Rapor Umum */}
@@ -584,6 +850,51 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
             </div>
           </div>
 
+          {/* Tanggal Rapor Pondok */}
+          <div className="space-y-1.5 pt-1">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="pesantren-report-date-input"
+                className="text-xs font-bold text-slate-700 dark:text-zinc-300"
+              >
+                Tanggal Rapor Pondok (Opsional)
+              </label>
+              {config.pesantrenReportDate && (
+                <button
+                  type="button"
+                  onClick={() => setConfig((prev) => ({ ...prev, pesantrenReportDate: "" }))}
+                  className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                >
+                  Kosongkan
+                </button>
+              )}
+            </div>
+            <input
+              id="pesantren-report-date-input"
+              type="date"
+              value={config.pesantrenReportDate || ""}
+              onChange={(e) =>
+                setConfig((prev) => ({
+                  ...prev,
+                  pesantrenReportDate: e.target.value
+                }))
+              }
+              className="w-full p-2.5 text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-medium text-slate-800 dark:text-zinc-100"
+            />
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+              {config.pesantrenReportDate ? (
+                <>
+                  Ditampilkan di Rapor Pondok:{" "}
+                  <strong className="text-amber-700 dark:text-amber-400">
+                    {formatIndonesianReportDate(config.pesantrenReportDate)}
+                  </strong>
+                </>
+              ) : (
+                "Independen dari Rapor Umum. Jika dikosongkan, tidak memakai tanggal komputer otomatis."
+              )}
+            </p>
+          </div>
+
           {/* Kop Rapor Kepesantrenan */}
           <div className="space-y-3 pt-2">
             <label className="text-xs font-bold text-slate-700 dark:text-zinc-300 block">
@@ -724,6 +1035,23 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
               onChange={(e) => setConfig({ ...config, headmasterName: e.target.value })}
               className="w-full p-2.5 text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-bold text-slate-800 dark:text-zinc-100"
               placeholder="e.g. H. Abdullah, M.Pd."
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="headmaster-nip-niy-input"
+              className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-1"
+            >
+              NIY / NIP Kepala Sekolah (Opsional)
+            </label>
+            <input
+              id="headmaster-nip-niy-input"
+              type="text"
+              value={config.headmasterNipNiy || ""}
+              onChange={(e) => setConfig({ ...config, headmasterNipNiy: e.target.value })}
+              className="w-full p-2.5 text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-medium text-slate-800 dark:text-zinc-100"
+              placeholder="Misal: NIY. 202001001 (kosongkan jika tidak perlu ditampilkan)"
             />
           </div>
 
@@ -913,13 +1241,180 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* SECTION 5: MASTER SEMESTER E-RAPOR */}
+      {/* SECTION 5: TANDA TANGAN & NIY WALI KELAS PER KELAS (VII, VIII, IX) */}
+      <div className="bg-white dark:bg-zinc-900 rounded-2xl p-6 border border-slate-200 dark:border-zinc-800 shadow-sm space-y-5">
+        <div className="flex items-center gap-2 border-b border-slate-100 dark:border-zinc-800 pb-3">
+          <Users className="w-5 h-5 text-emerald-600" />
+          <div>
+            <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100">
+              5. Tanda Tangan & NIY Wali Kelas per Kelas (Kelas VII, VIII, IX)
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Terhubung langsung dengan kelas dan penugasan wali kelas yang aktif. Tanda tangan dan NIY terisolasi per kelas dan tidak mengubah data master guru maupun penugasan wali kelas.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {GRADE_LEVEL_ORDER.map((grade) => {
+            const gradeClasses = classesByGrade[grade];
+            return (
+              <div
+                key={grade}
+                className="bg-slate-50/70 dark:bg-zinc-800/40 rounded-2xl p-4 border border-slate-200 dark:border-zinc-800 space-y-3"
+              >
+                <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-zinc-700 pb-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                    Kelas {grade}
+                  </span>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                    {gradeClasses.length} Rombel Aktif
+                  </span>
+                </div>
+
+                {gradeClasses.length === 0 ? (
+                  <p className="text-xs italic text-slate-400 py-4 text-center">
+                    Belum ada kelas aktif untuk tingkat Kelas {grade}.
+                  </p>
+                ) : (
+                  <div className="space-y-4">
+                    {gradeClasses.map((cls) => {
+                      const classId = cls.id || cls.classId || "";
+                      const entry = classId ? config.homeroomPrintSettings?.[classId] : undefined;
+                      const matchedTeacher = resolveTeacherForClass(cls);
+                      const assignedName =
+                        cls.homeroomTeacherName ||
+                        cls.waliKelasName ||
+                        matchedTeacher?.name ||
+                        "Belum ditentukan";
+                      const effectiveNiyValue =
+                        entry && entry.niy !== undefined
+                          ? entry.niy
+                          : matchedTeacher?.niy || "";
+                      const isUsingMasterNiy =
+                        entry?.niy === undefined && Boolean(matchedTeacher?.niy);
+
+                      return (
+                        <div
+                          key={classId}
+                          className="bg-white dark:bg-zinc-900 rounded-xl p-3.5 border border-slate-200 dark:border-zinc-700 space-y-3"
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-slate-800 dark:text-zinc-100">
+                                Kelas {cls.name}
+                              </span>
+                              <span className="text-[10px] text-slate-500 dark:text-zinc-400">
+                                Wali Kelas
+                              </span>
+                            </div>
+                            <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                              {assignedName}
+                            </p>
+                          </div>
+
+                          <div>
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <label
+                                htmlFor={`homeroom-niy-${classId}`}
+                                className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300"
+                              >
+                                NIY Wali Kelas (Opsional)
+                              </label>
+                              {isUsingMasterNiy && (
+                                <span className="text-[10px] text-slate-400">
+                                  Dari data guru
+                                </span>
+                              )}
+                            </div>
+                            <input
+                              id={`homeroom-niy-${classId}`}
+                              type="text"
+                              value={effectiveNiyValue}
+                              onChange={(e) =>
+                                updateHomeroomClassConfig(cls, { niy: e.target.value })
+                              }
+                              className="w-full p-2 text-xs bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-medium text-slate-800 dark:text-zinc-100"
+                              placeholder="Misal: NIY. 19900101... (opsional)"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300 block mb-1">
+                              Tanda Tangan Wali Kelas {cls.name}
+                            </label>
+
+                            {entry?.signatureUrl ? (
+                              <div className="p-2.5 bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="w-16 h-12 bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 rounded-lg p-1 flex items-center justify-center overflow-hidden shrink-0">
+                                    <img
+                                      src={entry.signatureUrl}
+                                      alt={`Tanda Tangan Wali Kelas ${cls.name}`}
+                                      className="max-h-full max-w-full object-contain"
+                                    />
+                                  </div>
+                                  <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 truncate">
+                                    ✓ Tersedia
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <label className="px-2.5 py-1 text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 rounded-lg hover:bg-emerald-100 cursor-pointer transition-all">
+                                    Ganti
+                                    <input
+                                      type="file"
+                                      accept="image/png, image/jpeg, image/jpg"
+                                      onChange={(e) => handleHomeroomSignatureUpload(cls, e)}
+                                      className="hidden"
+                                    />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveHomeroomSignature(cls)}
+                                    className="p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-all cursor-pointer"
+                                    title={`Hapus Tanda Tangan Wali Kelas ${cls.name}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <label className="border-2 border-dashed border-slate-300 dark:border-zinc-700 hover:border-emerald-500 dark:hover:border-emerald-400 bg-slate-50 dark:bg-zinc-800/50 hover:bg-emerald-50/30 rounded-xl p-3.5 text-center block cursor-pointer transition-all">
+                                <Upload className="w-4 h-4 text-emerald-600 mx-auto mb-1" />
+                                <span className="text-[11px] font-bold text-slate-700 dark:text-zinc-200 block">
+                                  Unggah TTD Wali Kelas {cls.name}
+                                </span>
+                                <span className="text-[10px] text-slate-400 block mt-0.5">
+                                  PNG/JPG/JPEG (maks. 2MB)
+                                </span>
+                                <input
+                                  type="file"
+                                  accept="image/png, image/jpeg, image/jpg"
+                                  onChange={(e) => handleHomeroomSignatureUpload(cls, e)}
+                                  className="hidden"
+                                />
+                              </label>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* SECTION 6: MASTER SEMESTER E-RAPOR */}
       <div className="bg-white dark:bg-zinc-900 rounded-2xl p-6 border border-slate-200 dark:border-zinc-800 shadow-sm space-y-4">
         <div className="flex items-center gap-2 border-b border-slate-100 dark:border-zinc-800 pb-3">
           <Calendar className="w-5 h-5 text-indigo-600" />
           <div>
             <h3 className="text-sm font-bold text-slate-800 dark:text-zinc-100">
-              5. Master Semester e-Rapor
+              6. Master Semester e-Rapor
             </h3>
             <p className="text-[11px] text-slate-500">
               Semester diambil secara dinamis dari master data <code className="font-mono text-indigo-600">semesters</code>.
@@ -984,7 +1479,22 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeClassesForRapor.length > 0 && (
+                    <select
+                      aria-label="Pilih kelas untuk preview"
+                      value={previewClassObj?.id || ""}
+                      onChange={(e) => setPreviewClassId(e.target.value)}
+                      className="text-xs px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 font-semibold text-slate-700 dark:text-zinc-200"
+                    >
+                      {activeClassesForRapor.map((cls) => (
+                        <option key={cls.id} value={cls.id}>
+                          Preview Kelas {cls.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
                   <div className="flex bg-slate-100 dark:bg-zinc-800 p-1 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs">
                     <button
                       type="button"
@@ -1022,9 +1532,28 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
 
               <div className="erapor-print-scroll-body flex-1 overflow-y-auto p-4 bg-slate-100 dark:bg-zinc-950 rounded-xl border border-slate-200 dark:border-zinc-800 print:border-0 print:p-0 print:bg-white">
                 <ERaporPrintable
-                  student={mockStudent}
-                  className="VII-A"
-                  homeroomTeacherName="Ustadz Ahmad Rasyid, S.Pd."
+                  student={{
+                    ...mockStudent,
+                    classId: previewClassObj?.id || mockStudent.classId
+                  }}
+                  classId={previewClassObj?.id || ""}
+                  className={previewClassObj?.name || "VII-A"}
+                  homeroomTeacherId={previewClassObj?.homeroomTeacherId || previewClassObj?.waliKelasId || ""}
+                  homeroomTeacherName={
+                    previewClassObj?.homeroomTeacherName ||
+                    previewClassObj?.waliKelasName ||
+                    previewMatchedTeacher?.name ||
+                    "Ustadz Ahmad Rasyid, S.Pd."
+                  }
+                  homeroomTeacherNiy={
+                    formatRaporNipNiy(
+                      previewClassObj
+                        ? config.homeroomPrintSettings?.[previewClassObj.id]?.niy !== undefined
+                          ? config.homeroomPrintSettings?.[previewClassObj.id]?.niy
+                          : previewMatchedTeacher?.niy
+                        : ""
+                    )
+                  }
                   identity={identity}
                   academicYear="2026/2027"
                   semester={activeSemesterObj?.name || "Semester Ganjil"}
@@ -1034,7 +1563,7 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
                   homeroomNote={{
                     academicYearId: "ay-1",
                     semesterId: "sem-1",
-                    classId: "VII-A",
+                    classId: previewClassObj?.id || "VII-A",
                     studentId: "sample-student-1",
                     studentName: mockStudent.name,
                     note: "Contoh tampilan catatan wali kelas yang diisi per santri."
@@ -1042,7 +1571,7 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
                   musrifDevelopment={{
                     academicYearId: "ay-1",
                     semesterId: "sem-1",
-                    classId: "VII-A",
+                    classId: previewClassObj?.id || "VII-A",
                     studentId: "sample-student-1",
                     studentName: mockStudent.name,
                     quranProgress: {
@@ -1062,10 +1591,11 @@ export const ERaporPrintSettingsPanel: React.FC = () => {
                   verification={{
                     academicYearId: "ay-1",
                     semesterId: "sem-1",
-                    classId: "VII-A",
-                    className: "VII-A",
-                    homeroomTeacherId: "hr-1",
-                    homeroomTeacherName: "Ustadz Ahmad Rasyid, S.Pd.",
+                    classId: previewClassObj?.id || "VII-A",
+                    className: previewClassObj?.name || "VII-A",
+                    homeroomTeacherId: previewClassObj?.homeroomTeacherId || "hr-1",
+                    homeroomTeacherName:
+                      previewClassObj?.homeroomTeacherName || "Ustadz Ahmad Rasyid, S.Pd.",
                     status: "TERVERIFIKASI"
                   }}
                   printConfig={config}

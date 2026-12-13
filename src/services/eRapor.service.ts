@@ -68,7 +68,8 @@ import {
   resolveReportCompetencyDescription,
   sanitizeSubjectDisplayName
 } from "../utils/raporDescriptionHelper";
-import { applySubjectOrder } from "../utils/subjectOrderHelper";
+import { applySubjectOrder, sanitizeSubjectOrderIds } from "../utils/subjectOrderHelper";
+import { isValidExtracurricularLetterGrade } from "../utils/extracurricularHelper";
 
 export {
   buildAssessmentDocId,
@@ -454,12 +455,16 @@ export const DEFAULT_RAPOR_SETTINGS: ERaporSettingsConfig = {
     paperSize: "A4",
     orientation: "portrait"
   },
+  generalReportDate: "",
+  pesantrenReportDate: "",
   headmasterName: "H. Abdullah, M.Pd.",
+  headmasterNipNiy: "",
   headmasterSignatureUrl: "",
   pimpinanPondokName: "",
   pimpinanPondokTitle: "Pimpinan Pondok",
   pimpinanPondokNipNiy: "",
   pimpinanPondokSignatureUrl: "",
+  homeroomPrintSettings: {},
   generalReportHeader: {
     institutionName: "SMP ALKARIM RASYID",
     subTitle: "Sekolah Menengah Pertama Alkarim Rasyid Solok",
@@ -488,6 +493,7 @@ export const eRaporService = {
     try {
       // Sync headmaster & pimpinan pondok info from school_settings/identity (SSOT)
       let ssotPrincipalName = "";
+      let ssotPrincipalNip = "";
       let ssotSignatureUrl = "";
       let ssotPimpinanName = "";
       let ssotPimpinanTitle = "";
@@ -498,6 +504,7 @@ export const eRaporService = {
         if (idenSnap.exists()) {
           const idData = idenSnap.data();
           ssotPrincipalName = idData.principalName || idData.headmasterName || "";
+          ssotPrincipalNip = idData.principalNipNiy || "";
           ssotSignatureUrl = idData.principalSignatureUrl || idData.headmasterSignatureUrl || "";
           ssotPimpinanName = idData.pimpinanPondokName || "";
           ssotPimpinanTitle = idData.pimpinanPondokTitle || "";
@@ -532,24 +539,35 @@ export const eRaporService = {
             ...DEFAULT_RAPOR_SETTINGS.pesantrenReportHeader,
             ...(data.pesantrenReportHeader || {})
           },
+          generalReportDate: typeof data.generalReportDate === "string" ? data.generalReportDate : "",
+          pesantrenReportDate: typeof data.pesantrenReportDate === "string" ? data.pesantrenReportDate : "",
           headmasterName: data.headmasterName || ssotPrincipalName || DEFAULT_RAPOR_SETTINGS.headmasterName,
+          headmasterNipNiy: data.headmasterNipNiy !== undefined ? String(data.headmasterNipNiy || "") : ssotPrincipalNip,
           headmasterSignatureUrl: data.headmasterSignatureUrl || ssotSignatureUrl || DEFAULT_RAPOR_SETTINGS.headmasterSignatureUrl,
           pimpinanPondokName: data.pimpinanPondokName ?? ssotPimpinanName ?? DEFAULT_RAPOR_SETTINGS.pimpinanPondokName,
           pimpinanPondokTitle: data.pimpinanPondokTitle || ssotPimpinanTitle || DEFAULT_RAPOR_SETTINGS.pimpinanPondokTitle,
           pimpinanPondokNipNiy: data.pimpinanPondokNipNiy ?? ssotPimpinanNip ?? DEFAULT_RAPOR_SETTINGS.pimpinanPondokNipNiy,
           pimpinanPondokSignatureUrl: data.pimpinanPondokSignatureUrl ?? ssotPimpinanSig ?? DEFAULT_RAPOR_SETTINGS.pimpinanPondokSignatureUrl,
-          subjectOrderUmum: Array.isArray(data.subjectOrderUmum) ? data.subjectOrderUmum : [],
-          subjectOrderPondok: Array.isArray(data.subjectOrderPondok) ? data.subjectOrderPondok : []
+          homeroomPrintSettings:
+            data.homeroomPrintSettings && typeof data.homeroomPrintSettings === "object"
+              ? data.homeroomPrintSettings
+              : {},
+          subjectOrderUmum: sanitizeSubjectOrderIds(data.subjectOrderUmum),
+          subjectOrderPondok: sanitizeSubjectOrderIds(data.subjectOrderPondok)
         } as ERaporSettingsConfig;
       }
       return {
         ...DEFAULT_RAPOR_SETTINGS,
+        generalReportDate: "",
+        pesantrenReportDate: "",
         headmasterName: ssotPrincipalName || DEFAULT_RAPOR_SETTINGS.headmasterName,
+        headmasterNipNiy: ssotPrincipalNip || "",
         headmasterSignatureUrl: ssotSignatureUrl || DEFAULT_RAPOR_SETTINGS.headmasterSignatureUrl,
         pimpinanPondokName: ssotPimpinanName || DEFAULT_RAPOR_SETTINGS.pimpinanPondokName,
         pimpinanPondokTitle: ssotPimpinanTitle || DEFAULT_RAPOR_SETTINGS.pimpinanPondokTitle,
         pimpinanPondokNipNiy: ssotPimpinanNip || DEFAULT_RAPOR_SETTINGS.pimpinanPondokNipNiy,
         pimpinanPondokSignatureUrl: ssotPimpinanSig || DEFAULT_RAPOR_SETTINGS.pimpinanPondokSignatureUrl,
+        homeroomPrintSettings: {},
         subjectOrderUmum: [],
         subjectOrderPondok: []
       };
@@ -571,6 +589,12 @@ export const eRaporService = {
       config.sasWeight !== undefined;
 
     let validatedPayload: Partial<ERaporSettingsConfig> = { ...config };
+    if (config.subjectOrderUmum !== undefined) {
+      validatedPayload.subjectOrderUmum = sanitizeSubjectOrderIds(config.subjectOrderUmum);
+    }
+    if (config.subjectOrderPondok !== undefined) {
+      validatedPayload.subjectOrderPondok = sanitizeSubjectOrderIds(config.subjectOrderPondok);
+    }
     if (hasWeightUpdate) {
       const existing = await this.getSettings();
       const validatedWeights = validateRaporWeights(
@@ -594,6 +618,7 @@ export const eRaporService = {
     // Sync SSOT signatory fields to school_settings/identity doc as well
     if (
       config.headmasterName !== undefined ||
+      config.headmasterNipNiy !== undefined ||
       config.headmasterSignatureUrl !== undefined ||
       config.pimpinanPondokName !== undefined ||
       config.pimpinanPondokTitle !== undefined ||
@@ -606,6 +631,9 @@ export const eRaporService = {
         if (config.headmasterName !== undefined) {
           updatePayload.principalName = config.headmasterName;
           updatePayload.headmasterName = config.headmasterName;
+        }
+        if (config.headmasterNipNiy !== undefined) {
+          updatePayload.principalNipNiy = config.headmasterNipNiy;
         }
         if (config.headmasterSignatureUrl !== undefined) {
           updatePayload.principalSignatureUrl = config.headmasterSignatureUrl;
@@ -862,15 +890,6 @@ export const eRaporService = {
               return null;
             } catch (docErr) {
               const kind = classifyFirestoreError(docErr);
-              console.error("[eRaporService] Failed reading Umum assessment doc:", {
-                collection: COLLECTION_ASSESSMENTS,
-                docId,
-                rawDocId,
-                studentId,
-                classId,
-                subjectId,
-                errorKind: kind
-              });
               failedDocs.push({ studentId, docId, kind, error: docErr });
               return null;
             }
@@ -882,9 +901,20 @@ export const eRaporService = {
             failedDocs.find((f) => f.kind === "permission-denied") ||
             failedDocs.find((f) => f.kind === "failed-precondition") ||
             failedDocs[0];
+          console.warn("[eRaporService] Failed reading Umum assessment docs:", {
+            collection: COLLECTION_ASSESSMENTS,
+            academicYearId,
+            semesterId,
+            classId,
+            subjectId,
+            failedCount: failedDocs.length,
+            totalCount: uniqueStudentIds.length,
+            sampleDocId: priorityFail.docId,
+            errorKind: priorityFail.kind
+          });
           if (priorityFail.kind === "permission-denied") {
             throw new Error(
-              `Akses ditolak (Missing or insufficient permissions) saat memuat ${failedDocs.length}/${uniqueStudentIds.length} dokumen nilai mata pelajaran. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini.`
+              `Akses ditolak (Missing or insufficient permissions) saat memuat ${failedDocs.length}/${uniqueStudentIds.length} dokumen nilai mata pelajaran. Pastikan akun Anda terdaftar sebagai guru pengampu aktif pada penugasan guru (active_teacher_assignments) dan aturan keamanan Firestore (firestore.rules) sudah dipublikasikan.`
             );
           }
           throw new Error(
@@ -919,14 +949,23 @@ export const eRaporService = {
       });
       return results;
     } catch (error: any) {
-      console.error("Error fetching assessments for class & subject:", error);
       if (isPermissionDeniedError(error)) {
+        if (!(error instanceof Error && error.message.includes("Akses ditolak"))) {
+          console.warn("[eRaporService] Permission denied fetching Umum assessments:", {
+            collection: COLLECTION_ASSESSMENTS,
+            academicYearId,
+            semesterId,
+            classId,
+            subjectId
+          });
+        }
         throw new Error(
           error instanceof Error && error.message.includes("Akses ditolak")
             ? error.message
-            : "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai mata pelajaran. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini."
+            : "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai mata pelajaran. Pastikan akun Anda terdaftar sebagai guru pengampu aktif pada penugasan guru (active_teacher_assignments) dan aturan keamanan Firestore (firestore.rules) sudah dipublikasikan."
         );
       }
+      console.error("Error fetching assessments for class & subject:", error);
       throw new Error(
         formatFirestoreErrorMessage(error, "memuat daftar nilai mata pelajaran")
       );
@@ -1348,15 +1387,6 @@ export const eRaporService = {
               return null;
             } catch (docErr) {
               const kind = classifyFirestoreError(docErr);
-              console.error("[eRaporService] Failed reading Pondok assessment doc:", {
-                collection: COLLECTION_PONDOK_ASSESSMENTS,
-                docId,
-                rawDocId,
-                studentId,
-                classId,
-                subjectId,
-                errorKind: kind
-              });
               failedDocs.push({ studentId, docId, kind, error: docErr });
               return null;
             }
@@ -1368,9 +1398,20 @@ export const eRaporService = {
             failedDocs.find((f) => f.kind === "permission-denied") ||
             failedDocs.find((f) => f.kind === "failed-precondition") ||
             failedDocs[0];
+          console.warn("[eRaporService] Failed reading Pondok assessment docs:", {
+            collection: COLLECTION_PONDOK_ASSESSMENTS,
+            academicYearId,
+            semesterId,
+            classId,
+            subjectId,
+            failedCount: failedDocs.length,
+            totalCount: uniqueStudentIds.length,
+            sampleDocId: priorityFail.docId,
+            errorKind: priorityFail.kind
+          });
           if (priorityFail.kind === "permission-denied") {
             throw new Error(
-              `Akses ditolak (Missing or insufficient permissions) saat memuat ${failedDocs.length}/${uniqueStudentIds.length} dokumen nilai Pondok. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini.`
+              `Akses ditolak (Missing or insufficient permissions) saat memuat ${failedDocs.length}/${uniqueStudentIds.length} dokumen nilai Pondok. Pastikan akun Anda terdaftar sebagai guru pengampu aktif pada penugasan guru (active_teacher_assignments) dan aturan keamanan Firestore (firestore.rules) sudah dipublikasikan.`
             );
           }
           throw new Error(
@@ -1405,14 +1446,23 @@ export const eRaporService = {
       });
       return results;
     } catch (error: any) {
-      console.error("Error fetching Pondok assessments:", error);
       if (isPermissionDeniedError(error)) {
+        if (!(error instanceof Error && error.message.includes("Akses ditolak"))) {
+          console.warn("[eRaporService] Permission denied fetching Pondok assessments:", {
+            collection: COLLECTION_PONDOK_ASSESSMENTS,
+            academicYearId,
+            semesterId,
+            classId,
+            subjectId
+          });
+        }
         throw new Error(
           error instanceof Error && error.message.includes("Akses ditolak")
             ? error.message
-            : "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai Pondok. Pastikan akun Anda terdaftar sebagai guru pengampu aktif untuk mata pelajaran dan kelas ini."
+            : "Akses ditolak (Missing or insufficient permissions) saat memuat daftar nilai Pondok. Pastikan akun Anda terdaftar sebagai guru pengampu aktif pada penugasan guru (active_teacher_assignments) dan aturan keamanan Firestore (firestore.rules) sudah dipublikasikan."
         );
       }
+      console.error("Error fetching Pondok assessments:", error);
       throw new Error(
         formatFirestoreErrorMessage(error, "memuat daftar nilai Pondok")
       );
@@ -1639,7 +1689,10 @@ export const eRaporService = {
       );
       const docRef = doc(db, COLLECTION_EXTRACURRICULAR_ASSESSMENTS, docId);
 
-      const isComplete = Boolean(item.progress && item.progress.trim().length > 0);
+      const trimmedGrade = typeof item.grade === "string" ? item.grade.trim() : "";
+      const isComplete =
+        isValidExtracurricularLetterGrade(trimmedGrade) ||
+        Boolean(item.progress && item.progress.trim().length > 0);
 
       const payload: ERaporExtracurricularAssessment = {
         academicYearId: item.academicYearId,
@@ -1658,7 +1711,7 @@ export const eRaporService = {
         participationStatus: item.participationStatus || "Aktif",
         progress: (item.progress || "").trim(),
         notes: (item.notes || "").trim(),
-        grade: item.grade || "",
+        grade: trimmedGrade,
         status: isComplete ? "LENGKAP" : "BELUM_LENGKAP",
         validationStatus: item.validationStatus || "DRAFT",
         createdAt: item.createdAt || nowStr,
@@ -2294,9 +2347,12 @@ export const eRaporService = {
     studentId: string
   ): Promise<{
     student: Student | null;
+    classId: string;
     className: string;
     gradeLevel: string;
+    homeroomTeacherId: string;
     homeroomTeacherName: string;
+    homeroomTeacherNiy: string;
     identity: AppConfig | null;
     generalSubjects: {
       subjectName: string;
@@ -2326,6 +2382,7 @@ export const eRaporService = {
       id?: string;
       name: string;
       extracurricularName: string;
+      grade?: string;
       participationStatus: string;
       progress: string;
       notes?: string;
@@ -2347,7 +2404,19 @@ export const eRaporService = {
     const classData = classDoc.data();
     const className = classData?.name || "Kelas";
     const gradeLevel = classData?.gradeLevel || classData?.grade || "";
+    const homeroomTeacherId = classData?.homeroomTeacherId || classData?.waliKelasId || "";
     const homeroomTeacherName = classData?.homeroomTeacherName || "Wali Kelas";
+    let homeroomTeacherNiy = "";
+    if (homeroomTeacherId) {
+      try {
+        const teacherSnap = await getDoc(doc(db, "teachers", homeroomTeacherId));
+        if (teacherSnap.exists() && teacherSnap.data()?.isDeleted !== true) {
+          homeroomTeacherNiy = teacherSnap.data()?.niy || "";
+        }
+      } catch {
+        // Safe fallback if teacher doc lookup fails
+      }
+    }
 
     const verification = await this.getClassVerification(academicYearId, semesterId, classId);
 
@@ -2523,6 +2592,7 @@ export const eRaporService = {
       id?: string;
       name: string;
       extracurricularName: string;
+      grade?: string;
       participationStatus: string;
       progress: string;
       notes?: string;
@@ -2542,6 +2612,7 @@ export const eRaporService = {
           id: d.id,
           name: data.extracurricularName,
           extracurricularName: data.extracurricularName,
+          grade: data.grade,
           participationStatus: data.participationStatus,
           progress: data.progress,
           notes: data.notes,
@@ -2566,9 +2637,12 @@ export const eRaporService = {
 
     return {
       student,
+      classId,
       className,
       gradeLevel,
+      homeroomTeacherId,
       homeroomTeacherName,
+      homeroomTeacherNiy,
       identity,
       generalSubjects,
       umumSubjects: generalSubjects,
@@ -2596,17 +2670,23 @@ export const eRaporService = {
       onProgress?: (loaded: number, total: number) => void;
     }
   ): Promise<{
+    classId: string;
     className: string;
     gradeLevel: string;
+    homeroomTeacherId: string;
     homeroomTeacherName: string;
+    homeroomTeacherNiy: string;
     identity: AppConfig | null;
     printConfig: ERaporSettingsConfig;
     verification: ERaporClassVerification | null;
     reports: Array<{
       student: Student;
+      classId: string;
       className: string;
       gradeLevel: string;
+      homeroomTeacherId: string;
       homeroomTeacherName: string;
+      homeroomTeacherNiy: string;
       identity: AppConfig | null;
       generalSubjects: {
         subjectId?: string;
@@ -2687,7 +2767,19 @@ export const eRaporService = {
     const classData = classDoc.data();
     const className = classData?.name || "Kelas";
     const gradeLevel = classData?.gradeLevel || classData?.grade || "";
+    const homeroomTeacherId = classData?.homeroomTeacherId || classData?.waliKelasId || "";
     const homeroomTeacherName = classData?.homeroomTeacherName || "Wali Kelas";
+    let homeroomTeacherNiy = "";
+    if (homeroomTeacherId) {
+      try {
+        const teacherSnap = await getDoc(doc(db, "teachers", homeroomTeacherId));
+        if (teacherSnap.exists() && teacherSnap.data()?.isDeleted !== true) {
+          homeroomTeacherNiy = teacherSnap.data()?.niy || "";
+        }
+      } catch {
+        // Safe fallback if teacher doc lookup fails
+      }
+    }
 
     let identity: AppConfig | null = APP_CONFIG;
     try {
@@ -2741,6 +2833,7 @@ export const eRaporService = {
           id?: string;
           name: string;
           extracurricularName: string;
+          grade?: string;
           participationStatus: string;
           progress: string;
           notes?: string;
@@ -2818,6 +2911,7 @@ export const eRaporService = {
                     id: d.id,
                     name: data.extracurricularName,
                     extracurricularName: data.extracurricularName,
+                    grade: data.grade,
                     participationStatus: data.participationStatus,
                     progress: data.progress,
                     notes: data.notes,
@@ -2862,9 +2956,12 @@ export const eRaporService = {
     const orderedStudents = (targetStudents || []).filter((st) => Boolean(st?.id));
     const reports: Array<{
       student: Student;
+      classId: string;
       className: string;
       gradeLevel: string;
+      homeroomTeacherId: string;
       homeroomTeacherName: string;
+      homeroomTeacherNiy: string;
       identity: AppConfig | null;
       generalSubjects: any[];
       umumSubjects: any[];
@@ -3017,9 +3114,12 @@ export const eRaporService = {
               ok: true as const,
               report: {
                 student: st,
+                classId,
                 className,
                 gradeLevel,
+                homeroomTeacherId,
                 homeroomTeacherName,
+                homeroomTeacherNiy,
                 identity,
                 generalSubjects,
                 umumSubjects: generalSubjects,
@@ -3059,9 +3159,12 @@ export const eRaporService = {
     }
 
     return {
+      classId,
       className,
       gradeLevel,
+      homeroomTeacherId,
       homeroomTeacherName,
+      homeroomTeacherNiy,
       identity,
       printConfig: currentSettings,
       verification,
