@@ -5,6 +5,8 @@ import { eRaporService } from "../services/eRapor.service";
 import { classService } from "../services/classService";
 import { subjectService } from "../services/subjectService";
 import { scheduleService } from "../services/schedule.service";
+import { academicYearService } from "../services/academicYearService";
+import { semesterService } from "../services/semester.service";
 import { getTodayDateString, teacherAssignmentService } from "../services/teacherAssignment.service";
 import { useHomeroomAssignment } from "../hooks/useHomeroomAssignment";
 import {
@@ -15,12 +17,17 @@ import {
 import { formatFirestoreErrorMessage } from "../utils/firestoreError";
 import { isClassStatusActive } from "../utils/homeroomCanonicalBindings";
 import {
+  resolveDefaultLegerSequence,
+  resolveLegerGradeToken,
+  resolveSemesterParity
+} from "../utils/legerSemesterHelper";
+import {
   ERaporLegerEntry,
   ERaporLegerSemesterColumn,
   ERaporLegerSemesterScore,
   ERaporHistoricalAssessment
 } from "../types/eRapor.types";
-import { Class, Subject, Student } from "../types";
+import { AcademicYear, Class, Semester, Subject, Student } from "../types";
 import { getSubjectGroupType, isSubjectReportVisible, getSubjectShortName } from "../utils/subjectHelper";
 import {
   BookOpen,
@@ -51,12 +58,17 @@ export default function ERaporLegerPage() {
   const { toast } = useToast();
 
   // Master & Selector state
+  const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
+  const [semesters, setSemesters] = useState<Semester[]>([]);
+  const [selectedAcademicYearId, setSelectedAcademicYearId] = useState<string>("");
+  const [activeSemesterObj, setActiveSemesterObj] = useState<Semester | null>(null);
   const [classes, setClasses] = useState<Class[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string>("");
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>("ALL");
   const [subjectTypeFilter, setSubjectTypeFilter] = useState<"ALL" | "UMUM" | "PONDOK">("ALL");
   const [selectedSeqFilter, setSelectedSeqFilter] = useState<number | "ALL">("ALL");
+  const [userChoseAllSemesters, setUserChoseAllSemesters] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   // Role permissions & canonical homeroom status
@@ -129,13 +141,28 @@ export default function ERaporLegerPage() {
     async function initMasterData() {
       try {
         setIsLoading(true);
-        const [classList, subjectList] = await Promise.all([
+        const [classList, subjectList, ayList, semList] = await Promise.all([
           classService.getClasses(),
-          subjectService.getSubjects()
+          subjectService.getSubjects(),
+          academicYearService.getAcademicYears(),
+          semesterService.getSemesters()
         ]);
 
         const activeClasses = classList.filter(c => isClassStatusActive(c));
         setSubjects(subjectList);
+        setAcademicYears(ayList);
+        setSemesters(semList);
+
+        const activeAy = ayList.find((y) => y.isActive) || ayList[0] || null;
+        const activeSem =
+          semList.find((s) => s.isActive && (!activeAy || s.academicYearId === activeAy.id)) ||
+          semList.find((s) => s.isActive) ||
+          semList[0] ||
+          null;
+        if (activeAy?.id) {
+          setSelectedAcademicYearId((prev) => prev || activeAy.id!);
+        }
+        setActiveSemesterObj(activeSem);
 
         if (isWaliKelas) {
           // Strict homeroom class scoping: Wali Kelas ONLY sees assigned class(es), never all classes
@@ -307,8 +334,20 @@ export default function ERaporLegerPage() {
         allowedIds = [selectedSubjectId];
       }
 
+      const targetClassObj = classes.find(
+        (c) => c.id === selectedClassId || c.classId === selectedClassId || c.name === selectedClassId
+      );
+      const classGradeToken = resolveLegerGradeToken(
+        targetClassObj?.gradeLevel,
+        targetClassObj?.grade,
+        targetClassObj?.name,
+        selectedClassId
+      );
+
       const res = await eRaporService.getLegerData({
         classId: selectedClassId,
+        gradeLevel: classGradeToken,
+        anchorAcademicYearId: selectedAcademicYearId || undefined,
         allowedSubjectIds: allowedIds,
         subjectTypeFilter
       });
@@ -316,6 +355,29 @@ export default function ERaporLegerPage() {
       setLegerEntries(res.entries);
       setLegerColumns(res.columns);
       setLegerStats(res.stats);
+
+      // Auto-align default semester view to the grade's active semester sequence
+      // (VII Ganjil -> Sem 1, VIII Ganjil -> Sem 3, IX Ganjil -> Sem 5; Genap -> 2/4/6)
+      // unless the user explicitly selected "ALL" (Matriks Leger).
+      if (!userChoseAllSemesters) {
+        const anchorAyId =
+          selectedAcademicYearId ||
+          academicYears.find((y) => y.isActive)?.id ||
+          academicYears[0]?.id;
+        const activeParity = resolveSemesterParity(activeSemesterObj) || "GANJIL";
+        const matchingSemInSelectedAy =
+          semesters.find(
+            (s) => s.academicYearId === anchorAyId && resolveSemesterParity(s) === activeParity
+          ) || activeSemesterObj;
+
+        const defaultSeq = resolveDefaultLegerSequence({
+          columns: res.columns,
+          gradeLevel: res.gradeLevel || classGradeToken,
+          academicYearId: anchorAyId,
+          semester: matchingSemInSelectedAy
+        });
+        setSelectedSeqFilter(defaultSeq);
+      }
     } catch (err: any) {
       console.error("Failed to fetch Leger data:", err);
       toast(formatFirestoreErrorMessage(err, "memuat histori Leger nilai"), "error");
@@ -326,10 +388,28 @@ export default function ERaporLegerPage() {
 
   useEffect(() => {
     loadLegerData();
-  }, [selectedClassId, selectedSubjectId, subjectTypeFilter, classScopedTeacherSubjectIds, classes]);
+  }, [
+    selectedClassId,
+    selectedAcademicYearId,
+    selectedSubjectId,
+    subjectTypeFilter,
+    classScopedTeacherSubjectIds,
+    classes
+  ]);
 
   // Current selected class object
-  const currentClassObject = classes.find(c => c.classId === selectedClassId || c.name === selectedClassId);
+  const currentClassObject = classes.find(
+    c => c.id === selectedClassId || c.classId === selectedClassId || c.name === selectedClassId
+  );
+  const currentGradeToken = resolveLegerGradeToken(
+    currentClassObject?.gradeLevel,
+    currentClassObject?.grade,
+    currentClassObject?.name,
+    selectedClassId
+  );
+  const selectedAcademicYearObj = academicYears.find(
+    (y) => y.id === selectedAcademicYearId || y.academicYearId === selectedAcademicYearId
+  );
 
   // Pure Guru subjects list
   const pureGuruSubjects = useMemo(() => {
@@ -615,7 +695,11 @@ export default function ERaporLegerPage() {
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
     const classNameClean = (currentClassObject?.name || "Kelas").replace(/\s+/g, "_");
-    link.setAttribute("download", `Leger_Nilai_${classNameClean}.csv`);
+    const semesterSuffix =
+      selectedSeqFilter === "ALL"
+        ? "Semua_Semester"
+        : `Sem_${selectedSeqFilter}`;
+    link.setAttribute("download", `Leger_Nilai_${classNameClean}_${semesterSuffix}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -713,8 +797,26 @@ export default function ERaporLegerPage() {
 
       {/* Filters Bar */}
       <div className="bg-white dark:bg-zinc-900 rounded-2xl p-4 border border-slate-200 dark:border-zinc-800 shadow-sm space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
-          {/* 1. Pilih Kelas */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          {/* 1. Tahun Ajaran */}
+          <div>
+            <label className="text-[11px] font-bold text-slate-600 dark:text-zinc-400 block mb-1">
+              Tahun Ajaran
+            </label>
+            <select
+              value={selectedAcademicYearId}
+              onChange={(e) => setSelectedAcademicYearId(e.target.value)}
+              className="w-full text-xs p-2.5 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-bold text-slate-800 dark:text-zinc-100"
+            >
+              {academicYears.map((ay) => (
+                <option key={ay.id} value={ay.id}>
+                  {ay.name || ay.year} {ay.isActive ? "(Aktif)" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* 2. Pilih Kelas */}
           <div>
             <label className="text-[11px] font-bold text-slate-600 dark:text-zinc-400 block mb-1">
               Pilih Kelas {isWaliKelas && "(Terkunci — Wali Kelas)"}
@@ -739,7 +841,7 @@ export default function ERaporLegerPage() {
             </select>
           </div>
 
-          {/* 2. Pilih Mapel (if not restricted pure guru or if pure guru has > 1 mapel) */}
+          {/* 3. Pilih Mapel (if not restricted pure guru or if pure guru has > 1 mapel) */}
           <div>
             <label className="text-[11px] font-bold text-slate-600 dark:text-zinc-400 block mb-1">
               Mata Pelajaran
@@ -779,7 +881,7 @@ export default function ERaporLegerPage() {
             )}
           </div>
 
-          {/* 3. Jenis Mapel Tabs */}
+          {/* 4. Jenis Mapel Tabs */}
           <div>
             <label className="text-[11px] font-bold text-slate-600 dark:text-zinc-400 block mb-1">
               Klasifikasi Kurikulum
@@ -795,29 +897,60 @@ export default function ERaporLegerPage() {
             </select>
           </div>
 
-          {/* 4. Filter Semester View */}
+          {/* 5. Filter Semester View */}
           <div>
             <label className="text-[11px] font-bold text-slate-600 dark:text-zinc-400 block mb-1">
               Filter Semester
             </label>
             <select
               value={selectedSeqFilter}
-              onChange={(e) => setSelectedSeqFilter(e.target.value === "ALL" ? "ALL" : Number(e.target.value))}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (raw === "ALL") {
+                  setUserChoseAllSemesters(true);
+                  setSelectedSeqFilter("ALL");
+                } else {
+                  setUserChoseAllSemesters(false);
+                  setSelectedSeqFilter(Number(raw));
+                }
+              }}
               className="w-full text-xs p-2.5 bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl font-bold text-slate-800 dark:text-zinc-100"
             >
               <option value="ALL">Semua Semester (Matriks Leger)</option>
               {legerColumns.map((col) => (
                 <option key={col.sequence} value={col.sequence}>
-                  {col.label} ({col.subLabel || ''})
+                  {col.label} — {col.subLabel || ""}
                 </option>
               ))}
             </select>
           </div>
         </div>
 
+        {/* Grade-to-Semester Mapping Context Strip */}
+        {currentGradeToken && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-zinc-800/60 border border-slate-200/80 dark:border-zinc-700/70 text-[11px] text-slate-600 dark:text-zinc-300">
+            <div className="flex items-center gap-2">
+              <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>
+                Pemetaan <strong className="text-slate-800 dark:text-zinc-100">Kelas {currentGradeToken}</strong>
+                {selectedAcademicYearObj?.name ? ` · TA ${selectedAcademicYearObj.name}` : ""}:{" "}
+                Ganjil = <strong>Sem {currentGradeToken === "IX" ? 5 : currentGradeToken === "VIII" ? 3 : 1}</strong>,{" "}
+                Genap = <strong>Sem {currentGradeToken === "IX" ? 6 : currentGradeToken === "VIII" ? 4 : 2}</strong>
+              </span>
+            </div>
+            <span className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+              {selectedSeqFilter === "ALL"
+                ? `Menampilkan ${activeColumns.length} Semester`
+                : activeColumns[0]
+                ? `Aktif: ${activeColumns[0].label} (${activeColumns[0].subLabel || ""})`
+                : ""}
+            </span>
+          </div>
+        )}
+
         {/* Search Input */}
-        <div className="relative pt-2">
-          <Search className="w-4 h-4 absolute left-3 top-5 text-slate-400" />
+        <div className="relative pt-1">
+          <Search className="w-4 h-4 absolute left-3 top-4 text-slate-400" />
           <input
             type="text"
             placeholder="Cari berdasarkan nama siswa, NIS, atau nama mata pelajaran..."
@@ -836,7 +969,7 @@ export default function ERaporLegerPage() {
           </div>
           <div>
             <p className="text-[11px] text-slate-500 dark:text-zinc-400 font-semibold">Total Siswa Kelas</p>
-            <p className="text-lg font-extrabold text-slate-800 dark:text-zinc-100">{legerStats.totalStudents} Siswa</p>
+            <p className="text-lg font-extrabold text-slate-800 dark:text-zinc-100 tabular-nums">{legerStats.totalStudents} Siswa</p>
           </div>
         </div>
 
@@ -846,7 +979,7 @@ export default function ERaporLegerPage() {
           </div>
           <div>
             <p className="text-[11px] text-slate-500 dark:text-zinc-400 font-semibold">Mapel Terdata</p>
-            <p className="text-lg font-extrabold text-slate-800 dark:text-zinc-100">{legerStats.totalSubjects} Mapel</p>
+            <p className="text-lg font-extrabold text-slate-800 dark:text-zinc-100 tabular-nums">{legerStats.totalSubjects} Mapel</p>
           </div>
         </div>
 
@@ -855,8 +988,14 @@ export default function ERaporLegerPage() {
             <CheckCircle2 className="w-5 h-5" />
           </div>
           <div>
-            <p className="text-[11px] text-slate-500 dark:text-zinc-400 font-semibold">Kelengkapan Leger</p>
-            <p className="text-lg font-extrabold text-slate-800 dark:text-zinc-100">{legerStats.completePercentage}%</p>
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400 font-semibold">
+              {selectedSeqFilter === "ALL" ? "Kelengkapan Leger" : `Kelengkapan Sem ${selectedSeqFilter}`}
+            </p>
+            <p className="text-lg font-extrabold text-slate-800 dark:text-zinc-100 tabular-nums">
+              {selectedSeqFilter === "ALL"
+                ? legerStats.completePercentage
+                : legerStats.semesterCompleteness[selectedSeqFilter] ?? 0}%
+            </p>
           </div>
         </div>
 
@@ -1426,7 +1565,15 @@ export default function ERaporLegerPage() {
                 <h2 className="text-base font-extrabold uppercase tracking-wide">LEGER NILAI E-RAPOR KURIKULUM MERDEKA</h2>
                 <h3 className="text-sm font-bold uppercase">SMP ALKARIM RASYID SOLOK</h3>
                 <p className="text-xs text-slate-600">
-                  Kelas: {currentClassObject?.name || selectedClassId} | Tahun Ajaran & Historical Multi-Semester
+                  Kelas: {currentClassObject?.name || selectedClassId}
+                  {currentGradeToken ? ` (Tingkat ${currentGradeToken})` : ""}
+                  {selectedAcademicYearObj?.name ? ` | Tahun Ajaran: ${selectedAcademicYearObj.name}` : ""}
+                  {" | "}
+                  {selectedSeqFilter === "ALL"
+                    ? "Semua Semester (Multi-Semester)"
+                    : activeColumns[0]
+                    ? `${activeColumns[0].label} — ${activeColumns[0].subLabel || ""}`
+                    : `Sem ${selectedSeqFilter}`}
                 </p>
               </div>
 
@@ -1438,9 +1585,12 @@ export default function ERaporLegerPage() {
                     <th className="p-2 border-r border-slate-800">NIS</th>
                     <th className="p-2 border-r border-slate-800">Nama Siswa</th>
                     <th className="p-2 border-r border-slate-800">Mata Pelajaran</th>
-                    {legerColumns.map(col => (
+                    {activeColumns.map(col => (
                       <th key={col.sequence} className="p-2 border-r border-slate-800 text-center">
-                        {col.label}
+                        <div>{col.label}</div>
+                        {col.subLabel && (
+                          <div className="text-[9px] font-normal text-slate-600">{col.subLabel}</div>
+                        )}
                       </th>
                     ))}
                     <th className="p-2 text-center w-16">Rata-rata</th>
@@ -1451,7 +1601,7 @@ export default function ERaporLegerPage() {
                     let sum = 0;
                     let count = 0;
 
-                    legerColumns.forEach(col => {
+                    activeColumns.forEach(col => {
                       const item = entry.semesterScores[col.sequence];
                       if (item && item.score !== null) {
                         sum += item.score;
@@ -1467,7 +1617,7 @@ export default function ERaporLegerPage() {
                         <td className="p-1.5 border-r border-slate-800">{entry.studentNis || "—"}</td>
                         <td className="p-1.5 border-r border-slate-800 font-semibold">{entry.studentName}</td>
                         <td className="p-1.5 border-r border-slate-800">{entry.subjectName}</td>
-                        {legerColumns.map(col => {
+                        {activeColumns.map(col => {
                           const item = entry.semesterScores[col.sequence];
                           return (
                             <td key={col.sequence} className="p-1.5 text-center border-r border-slate-800">

@@ -29,10 +29,12 @@ import { WakasisDashboard } from "../components/dashboard/WakasisDashboard";
 import { WakasarprasDashboard } from "../components/dashboard/WakasarprasDashboard";
 import { HeadmasterSimplifiedDashboard } from "../components/dashboard/HeadmasterSimplifiedDashboard";
 import { ExecutiveComplianceDashboard } from "../components/dashboard/ExecutiveComplianceDashboard";
+import { StudentRankingWidget } from "../components/dashboard/StudentRankingWidget";
 import { ExecutiveTeachingAnalyticsWidget } from "../components/ExecutiveTeachingAnalyticsWidget";
 import { ExecutiveMutabaahWidget } from "../components/ExecutiveMutabaahWidget";
 import { ExecutiveHalaqahAttendanceWidget } from "../components/ExecutiveHalaqahAttendanceWidget";
 import { TeacherMonthlyAttendanceSummary } from "../components/TeacherMonthlyAttendanceSummary";
+import { useHomeroomAssignment } from "../hooks/useHomeroomAssignment";
 import { isStudentActive } from "../utils/studentHelper";
 import { getCanonicalActiveTeachers } from "../utils/teacherFilterHelper";
 import { 
@@ -118,6 +120,14 @@ export const Dashboard: React.FC = () => {
   const currentRole = user?.role?.toLowerCase() || "";
   const [viewingRole, setViewingRole] = React.useState<string>(currentRole);
   const isExecutive = ["admin", "operator", "ketua_yayasan", "pimpinan", "kepala_sekolah", "wakil kepala sekolah", "wakasis", "wakakur", "wakakurikulum", "wakasarpras"].includes(currentRole);
+  const { assignedClasses } = useHomeroomAssignment();
+  const homeroomClassIds = React.useMemo(
+    () =>
+      assignedClasses
+        .map((c) => String(c.id || c.classId || "").trim())
+        .filter(Boolean),
+    [assignedClasses]
+  );
 
   const dayNamesId = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
   const todayDayName = dayNamesId[new Date().getDay()];
@@ -1139,6 +1149,15 @@ export const Dashboard: React.FC = () => {
             </div>
           </Link>
         </div>
+
+        {/* Pengumuman Peringkat Akademik & Kepesantrenan Santri (Tampil untuk seluruh Guru) */}
+        <StudentRankingWidget
+          viewingRole={viewingRole}
+          homeroomClassIds={homeroomClassIds}
+          academicYearId={activeAcademicYearObj?.id}
+          semesterId={activeSemesterObj?.id}
+          variant="announcement"
+        />
 
         {/* Guru Planning Progress Indicator Panel */}
         <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-slate-150 dark:border-zinc-800 p-6 shadow-xs space-y-5">
@@ -2446,6 +2465,14 @@ export const Dashboard: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* PERINGKAT AKADEMIK & KEPESANTRENAN SANTRI (TOP 10 PER KELAS & JUARA UMUM 3 BESAR) */}
+          <StudentRankingWidget
+            viewingRole={viewingRole}
+            homeroomClassIds={homeroomClassIds}
+            academicYearId={activeAcademicYearObj?.id}
+            semesterId={activeSemesterObj?.id}
+          />
 
           {/* MONITORING ABSENSI MENGAJAR GURU (REALTIME MONITORING CARD GRID) */}
           <div className="bg-white dark:bg-zinc-900 rounded-3xl border border-slate-200 dark:border-zinc-800 p-6 shadow-xs space-y-4">

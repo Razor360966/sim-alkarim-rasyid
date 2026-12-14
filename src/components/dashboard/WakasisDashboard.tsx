@@ -4,6 +4,7 @@ import { Student } from "../../types";
 import { executiveDashboardService, StudentViolation, StudentReward } from "../../services/executiveDashboard.service";
 import { studentService } from "../../services/studentService";
 import { classService } from "../../services/classService";
+import { StudentRankingWidget } from "./StudentRankingWidget";
 import { 
   ShieldAlert, 
   Award, 
@@ -763,6 +764,9 @@ export const WakasisDashboard: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Peringkat Akademik & Kepesantrenan Santri */}
+      <StudentRankingWidget viewingRole="wakasis" />
     </div>
   );
 };

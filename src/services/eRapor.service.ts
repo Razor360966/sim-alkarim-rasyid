@@ -61,7 +61,7 @@ import {
   formatFirestoreErrorMessage,
   isPermissionDeniedFirestoreError
 } from "../utils/firestoreError";
-import { isPrivilegedRaporRoleName } from "../utils/raporAccess";
+import { isPrivilegedRaporRoleName, isSubjectOfferedInClass } from "../utils/raporAccess";
 import {
   generateCompetencyDescription,
   resolvePondokKetercapaianDescription,
@@ -70,6 +70,11 @@ import {
 } from "../utils/raporDescriptionHelper";
 import { applySubjectOrder, sanitizeSubjectOrderIds } from "../utils/subjectOrderHelper";
 import { isValidExtracurricularLetterGrade } from "../utils/extracurricularHelper";
+import {
+  buildGradeAwareLegerColumns,
+  deduplicateAssessmentByKey,
+  resolveLegerGradeToken
+} from "../utils/legerSemesterHelper";
 
 export {
   buildAssessmentDocId,
@@ -3187,10 +3192,24 @@ export const eRaporService = {
     await this.saveSettings(updated);
   },
 
-  async getLegerSemesterColumns(maxSemestersOverride?: number): Promise<ERaporLegerSemesterColumn[]> {
+  async getLegerSemesterColumns(
+    maxSemestersOrOptions?:
+      | number
+      | {
+          maxSemesters?: number;
+          gradeLevel?: string | null;
+          anchorAcademicYearId?: string | null;
+        }
+  ): Promise<ERaporLegerSemesterColumn[]> {
     const settings = await this.getSettings();
     const configuredMax = settings.legerConfig?.maxSemesters || 6;
-    const maxSemesters = maxSemestersOverride || configuredMax;
+
+    const opts =
+      typeof maxSemestersOrOptions === "number"
+        ? { maxSemesters: maxSemestersOrOptions }
+        : maxSemestersOrOptions || {};
+
+    const maxSemesters = opts.maxSemesters || configuredMax;
 
     // Fetch all academic years & semesters
     const [academicYears, semesters] = await Promise.all([
@@ -3198,51 +3217,13 @@ export const eRaporService = {
       semesterService.getSemesters()
     ]);
 
-    // Sort academic years ascending by name or start date
-    const sortedAYs = [...academicYears].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-
-    // Build map for each sequence (1..maxSemesters)
-    const sequenceMap: { [seq: number]: { ay?: AcademicYear; sem?: Semester } } = {};
-
-    let seqCount = 1;
-    for (const ay of sortedAYs) {
-      const aySems = semesters.filter(s => s.academicYearId === ay.id);
-      const sem1 = aySems.find(s => s.code === "S1" || (s.name || "").toLowerCase().includes("1"));
-      const sem2 = aySems.find(s => s.code === "S2" || (s.name || "").toLowerCase().includes("2"));
-
-      sequenceMap[seqCount] = { ay, sem: sem1 };
-      seqCount++;
-
-      sequenceMap[seqCount] = { ay, sem: sem2 };
-      seqCount++;
-    }
-
-    const columns: ERaporLegerSemesterColumn[] = [];
-    const gradeLevels = ["Kelas VII", "Kelas VII", "Kelas VIII", "Kelas VIII", "Kelas IX", "Kelas IX"];
-
-    for (let i = 1; i <= maxSemesters; i++) {
-      const item = sequenceMap[i];
-      const defaultGrade = gradeLevels[i - 1] || `Tingkat ${Math.ceil(i / 2)}`;
-      const semType = i % 2 === 1 ? "Ganjil" : "Genap";
-
-      const label = `Sem ${i}`;
-      let subLabel = `${defaultGrade} ${semType}`;
-      if (item?.ay) {
-        subLabel = `${defaultGrade} (${item.ay.name})`;
-      }
-
-      columns.push({
-        sequence: i,
-        label,
-        subLabel,
-        academicYearId: item?.ay?.id,
-        semesterId: item?.sem?.id,
-        academicYearName: item?.ay?.name,
-        semesterName: item?.sem?.name
-      });
-    }
-
-    return columns;
+    return buildGradeAwareLegerColumns({
+      gradeLevel: opts.gradeLevel,
+      academicYears,
+      semesters,
+      anchorAcademicYearId: opts.anchorAcademicYearId,
+      maxSemesters
+    });
   },
 
   async getHistoricalAssessments(classId?: string, subjectId?: string): Promise<ERaporHistoricalAssessment[]> {
@@ -3351,13 +3332,46 @@ export const eRaporService = {
 
   async getLegerData(options: {
     classId: string;
+    gradeLevel?: string | null;
+    anchorAcademicYearId?: string | null;
     allowedSubjectIds?: string[];
     subjectTypeFilter?: "ALL" | "UMUM" | "PONDOK";
     maxSemesters?: number;
   }) {
-    const { classId, allowedSubjectIds, subjectTypeFilter = "ALL", maxSemesters } = options;
+    const {
+      classId,
+      gradeLevel: explicitGradeLevel,
+      anchorAcademicYearId,
+      allowedSubjectIds,
+      subjectTypeFilter = "ALL",
+      maxSemesters
+    } = options;
 
-    const columns = await this.getLegerSemesterColumns(maxSemesters);
+    // Resolve authoritative class metadata for grade-aware semester mapping & subject scoping
+    let classDocData: any = null;
+    try {
+      const classSnap = await getDoc(doc(db, "classes", classId));
+      if (classSnap.exists()) {
+        classDocData = { id: classSnap.id, classId: classSnap.id, ...classSnap.data() };
+      }
+    } catch (err) {
+      console.warn("[eRaporService.getLegerData] Could not load class metadata:", err);
+    }
+
+    const resolvedGradeLevel =
+      resolveLegerGradeToken(
+        explicitGradeLevel,
+        classDocData?.gradeLevel,
+        classDocData?.grade,
+        classDocData?.name,
+        classId
+      ) || undefined;
+
+    const columns = await this.getLegerSemesterColumns({
+      maxSemesters,
+      gradeLevel: resolvedGradeLevel,
+      anchorAcademicYearId
+    });
 
     // Fetch students in class (active students only)
     const allStudents = await studentService.getStudents();
@@ -3479,29 +3493,101 @@ export const eRaporService = {
       historicalAssList = histList;
     }
 
+    // Strict classId isolation + deterministic deduplication by latest updatedAt
+    const dedupedUmum = deduplicateAssessmentByKey(
+      eRaporAssDocs.filter((rawDoc) => !rawDoc.classId || rawDoc.classId === classId),
+      (rawDoc) => `${rawDoc.academicYearId}_${rawDoc.semesterId}_${rawDoc.subjectId}_${rawDoc.studentId}`,
+      (rawDoc) => {
+        const applied = applyUmumSettingsToAssessment(rawDoc, currentSettings);
+        return applied.finalScore !== null && applied.finalScore !== undefined;
+      }
+    );
+
+    const dedupedPondok = deduplicateAssessmentByKey(
+      pondokAssDocs.filter((rawDoc) => !rawDoc.classId || rawDoc.classId === classId),
+      (rawDoc) => `${rawDoc.academicYearId}_${rawDoc.semesterId}_${rawDoc.subjectId}_${rawDoc.studentId}`,
+      (rawDoc) => {
+        const activeScheme = pondokSchemeMap.get(`${rawDoc.academicYearId}_${rawDoc.semesterId}_${rawDoc.subjectId}`);
+        const applied = applyPondokSchemeToAssessment(rawDoc, activeScheme);
+        const score = applied.finalScore ?? applied.score ?? null;
+        return score !== null && score !== undefined;
+      }
+    );
+
     const eRaporMap = new Map<string, number>();
-    eRaporAssDocs.forEach((rawDoc) => {
+    const subjectsWithData = new Set<string>();
+
+    dedupedUmum.forEach((rawDoc, key) => {
       const data = applyUmumSettingsToAssessment(rawDoc, currentSettings);
       if (data.finalScore !== null && data.finalScore !== undefined) {
-        eRaporMap.set(`${data.academicYearId}_${data.semesterId}_${data.subjectId}_${data.studentId}`, data.finalScore);
+        eRaporMap.set(key, data.finalScore);
+        if (data.subjectId) subjectsWithData.add(data.subjectId);
       }
     });
 
-    pondokAssDocs.forEach((rawDoc) => {
+    dedupedPondok.forEach((rawDoc, key) => {
       const activeScheme = pondokSchemeMap.get(`${rawDoc.academicYearId}_${rawDoc.semesterId}_${rawDoc.subjectId}`);
       const data = applyPondokSchemeToAssessment(rawDoc, activeScheme);
       const score = data.finalScore ?? data.score ?? null;
       if (score !== null && score !== undefined) {
-        eRaporMap.set(`${data.academicYearId}_${data.semesterId}_${data.subjectId}_${data.studentId}`, score);
+        eRaporMap.set(key, score);
+        if (data.subjectId) subjectsWithData.add(data.subjectId);
       }
     });
 
+    const dedupedHistorical = deduplicateAssessmentByKey(
+      historicalAssList.filter((item) => !item.classId || item.classId === classId),
+      (item) => `${item.subjectId}_${item.studentId}_SEQ${item.semesterSequence}`,
+      (item) => item.score !== null && item.score !== undefined
+    );
+
     const historicalMap = new Map<string, number>();
-    historicalAssList.forEach(item => {
+    dedupedHistorical.forEach((item, key) => {
       if (item.score !== null && item.score !== undefined) {
-        historicalMap.set(`${item.subjectId}_${item.studentId}_SEQ${item.semesterSequence}`, item.score);
+        historicalMap.set(key, item.score);
+        if (item.subjectId) subjectsWithData.add(item.subjectId);
       }
     });
+
+    // Align displayed subjects with subjects offered in this class (plus any subject with saved scores)
+    if (classDocData && (!allowedSubjectIds || allowedSubjectIds.length === 0)) {
+      const [classSchedulesSnap, matrixSnap] = await Promise.all([
+        getDocs(query(collection(db, "schedules"), where("classId", "==", classId))).catch(() => null),
+        getDocs(collection(db, "curriculum_matrix")).catch(() => null)
+      ]);
+      const classSchedules: any[] = [];
+      if (classSchedulesSnap) {
+        classSchedulesSnap.forEach((d) => classSchedules.push({ id: d.id, ...d.data() }));
+      }
+      const curriculumMatrix: any[] = [];
+      if (matrixSnap) {
+        matrixSnap.forEach((d) => curriculumMatrix.push({ id: d.id, ...d.data() }));
+      }
+      const scopedSubjects = subjects.filter(
+        (sub) =>
+          subjectsWithData.has(sub.id) ||
+          isSubjectOfferedInClass({
+            cls: classDocData,
+            subject: sub,
+            curriculumMatrix,
+            schedules: classSchedules
+          })
+      );
+      if (scopedSubjects.length > 0) {
+        subjects = scopedSubjects;
+      }
+    }
+
+    // Apply consistent e-Rapor subject ordering (Umum order then Pondok order)
+    const umumSubs = applySubjectOrder(
+      subjects.filter((s) => classifySubjectType(s) === "UMUM"),
+      currentSettings.subjectOrderUmum
+    );
+    const pondokSubs = applySubjectOrder(
+      subjects.filter((s) => classifySubjectType(s) === "PONDOK"),
+      currentSettings.subjectOrderPondok
+    );
+    subjects = [...umumSubs, ...pondokSubs];
 
     const entries: ERaporLegerEntry[] = [];
     const semesterCompletenessCount: { [seq: number]: { filled: number; total: number } } = {};
@@ -3556,7 +3642,7 @@ export const eRaporService = {
           studentNis: student.nis || "",
           studentNisn: student.nisn || "",
           classId: classId,
-          className: student.className || classId,
+          className: classDocData?.name || student.className || classId,
           subjectId: subject.id,
           subjectName: subject.name,
           subjectGroup: subject.group || "",
@@ -3585,6 +3671,7 @@ export const eRaporService = {
       columns,
       students,
       subjects,
+      gradeLevel: resolvedGradeLevel || null,
       stats: {
         totalStudents: students.length,
         totalSubjects: subjects.length,

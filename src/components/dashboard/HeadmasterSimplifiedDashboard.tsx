@@ -20,6 +20,7 @@ import { getCanonicalActiveTeachers } from "../../utils/teacherFilterHelper";
 import { TeacherTeachingAttendance, AnnualProgram, SemesterProgram, LessonPlan, TeachingJournal } from "../../types";
 import { Dialog } from "../Dialog";
 import { Loading } from "../Loading";
+import { StudentRankingWidget } from "./StudentRankingWidget";
 import {
   Users,
   GraduationCap,
@@ -1278,6 +1279,15 @@ export const HeadmasterSimplifiedDashboard: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {/* ========================================================================= */}
+      {/* PERINGKAT AKADEMIK & KEPESANTRENAN SANTRI (TOP 10 PER KELAS & JUARA UMUM) */}
+      {/* ========================================================================= */}
+      <StudentRankingWidget
+        viewingRole="kepala_sekolah"
+        academicYearId={ayId || undefined}
+        semesterId={semId || undefined}
+      />
 
       {/* ========================================================================= */}
       {/* SECTION 5: DATA UTAMA SEKOLAH & KALDIK / SUPERVISI                         */}
