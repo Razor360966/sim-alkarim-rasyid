@@ -221,6 +221,76 @@ test("Repairs legacy, ID-leaking, and KKM-contradictory stored descriptions whil
     pondokDesc,
     "Mampu menghafal dan mempraktikkan kaidah dasar nahwu dengan tertib."
   );
+
+  // Regression: Kelas 8 Pendidikan Pancasila saved empty first ("Belum ada penilaian."), then scores filled later
+  const repairedStaleUnassessedHigh = resolveReportCompetencyDescription({
+    storedDescription: "Belum ada penilaian.",
+    subjectId: "subj_pancasila_8",
+    subjectName: "Pendidikan Pancasila",
+    finalScore: 86,
+    kkm: 75,
+    tpScores: [
+      { tpId: "tp_pp_1", tpCode: "TP 1", tpTitle: "Memahami kedudukan dan fungsi Pancasila", score: 88 }
+    ]
+  });
+  assert.ok(!/belum ada penilaian/i.test(repairedStaleUnassessedHigh));
+  assert.ok(
+    repairedStaleUnassessedHigh.startsWith(
+      "Menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran Pendidikan Pancasila"
+    )
+  );
+  assert.ok(repairedStaleUnassessedHigh.includes("memahami kedudukan dan fungsi Pancasila"));
+
+  const repairedStaleUnassessedEqual = resolveReportCompetencyDescription({
+    storedDescription: "Belum ada penilaian",
+    subjectId: "subj_pancasila_8",
+    subjectName: "Pendidikan Pancasila",
+    finalScore: 75,
+    kkm: 75,
+    tpScores: []
+  });
+  assert.equal(
+    repairedStaleUnassessedEqual,
+    "Telah menunjukkan pemahaman yang baik dalam pembelajaran Pendidikan Pancasila."
+  );
+
+  const repairedStaleUnassessedLow = resolveReportCompetencyDescription({
+    storedDescription: "Belum ada penilaian.",
+    subjectId: "subj_pancasila_8",
+    subjectName: "Pendidikan Pancasila",
+    finalScore: 70,
+    kkm: 75,
+    tpScores: []
+  });
+  assert.equal(
+    repairedStaleUnassessedLow,
+    "Perlu meningkatkan pemahaman dan penguasaan kompetensi pada pembelajaran Pendidikan Pancasila."
+  );
+
+  const repairedStaleMissingKkm = resolveReportCompetencyDescription({
+    storedDescription:
+      "Capaian kompetensi pada pembelajaran Pendidikan Pancasila belum dapat ditentukan karena KKM belum tersedia.",
+    subjectId: "subj_pancasila_8",
+    subjectName: "Pendidikan Pancasila",
+    finalScore: 84,
+    kkm: 75,
+    tpScores: []
+  });
+  assert.equal(
+    repairedStaleMissingKkm,
+    "Menunjukkan penguasaan kompetensi yang sangat baik dalam pembelajaran Pendidikan Pancasila."
+  );
+
+  // Genuinely unassessed student (finalScore === null) still displays "Belum ada penilaian."
+  const stillUnassessed = resolveReportCompetencyDescription({
+    storedDescription: "Belum ada penilaian.",
+    subjectId: "subj_pancasila_8",
+    subjectName: "Pendidikan Pancasila",
+    finalScore: null,
+    kkm: 75,
+    tpScores: []
+  });
+  assert.equal(stillUnassessed, "Belum ada penilaian.");
 });
 
 // ============================================================================

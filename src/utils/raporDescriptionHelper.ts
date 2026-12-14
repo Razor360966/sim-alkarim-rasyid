@@ -135,6 +135,32 @@ export function isValidTpDescription(
 }
 
 /**
+ * Detects stale unassessed / missing-KKM placeholder strings that were previously persisted
+ * before scores or KKM were filled, so they are never treated as custom teacher prose once
+ * a valid finalScore (and KKM) exists.
+ */
+export function isUnassessedPlaceholderDescription(
+  description: string | null | undefined
+): boolean {
+  const text = (description || "").trim();
+  if (!text || text === "-") return true;
+
+  if (/^Belum\s+(ada\s+penilaian|ada\s+nilai|dinilai)\.?$/i.test(text)) {
+    return true;
+  }
+
+  if (
+    /^Capaian\s+kompetensi\s+pada\s+pembelajaran\s+.+\s+belum\s+dapat\s+ditentukan\s+karena\s+KKM\s+belum\s+tersedia\.?$/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Detects invalid, technical-ID-leaking, or legacy broken auto-generated descriptions.
  */
 export function isCorruptedOrLegacyReportDescription(
@@ -143,6 +169,11 @@ export function isCorruptedOrLegacyReportDescription(
 ): boolean {
   const text = (description || "").trim();
   if (!text || text === "-") return true;
+
+  // Stale unassessed placeholder (e.g. "Belum ada penilaian." saved before scores were filled)
+  if (isUnassessedPlaceholderDescription(text)) {
+    return true;
+  }
 
   // Legacy broken placeholder pattern: "Telah mengikuti pembelajaran <ID/Mata Pelajaran>."
   if (/^Telah mengikuti pembelajaran\s+.+$/i.test(text)) {
@@ -194,21 +225,23 @@ export function doesDescriptionContradictCategory(
     /\bperlu\s+meningkatkan\b|\bperlu\s+bimbingan\b|\bbelum\s+tuntas\b|\bkurang\s+memahami\b/i.test(
       text
     );
+  const claimsBelumDinilai =
+    /\bbelum\s+ada\s+penilaian\b|\bbelum\s+dinilai\b|\bbelum\s+ada\s+nilai\b/i.test(text);
 
   if (category === "BELUM_DINILAI" || category === "KKM_TIDAK_TERSEDIA") {
     return claimsSangatBaik || claimsBaikTuntas || claimsPerluPeningkatan;
   }
   if (category === "PERLU_PENINGKATAN") {
-    // Score < KKM must NEVER claim "Sangat Baik" or full "Baik / Tuntas"
-    return claimsSangatBaik || claimsBaikTuntas;
+    // Score < KKM must NEVER claim "Sangat Baik", full "Baik / Tuntas", or "Belum ada penilaian"
+    return claimsSangatBaik || claimsBaikTuntas || claimsBelumDinilai;
   }
   if (category === "BAIK") {
-    // Score == KKM must NEVER claim "Sangat Baik" or "Perlu Meningkatkan"
-    return claimsSangatBaik || claimsPerluPeningkatan;
+    // Score == KKM must NEVER claim "Sangat Baik", "Perlu Meningkatkan", or "Belum ada penilaian"
+    return claimsSangatBaik || claimsPerluPeningkatan || claimsBelumDinilai;
   }
   if (category === "SANGAT_BAIK") {
-    // Score > KKM must NEVER claim overall "Perlu Meningkatkan" / "Belum Tuntas"
-    return claimsPerluPeningkatan;
+    // Score > KKM must NEVER claim overall "Perlu Meningkatkan" / "Belum Tuntas" or "Belum ada penilaian"
+    return claimsPerluPeningkatan || claimsBelumDinilai;
   }
   return false;
 }
@@ -492,7 +525,12 @@ export function resolvePondokKetercapaianDescription(params: {
   const knownIds = subjectId ? [subjectId] : [];
   const trimmed = (storedKetercapaian || "").trim();
 
-  if (trimmed && trimmed !== "-" && !looksLikeTechnicalIdentifier(trimmed, knownIds)) {
+  if (
+    trimmed &&
+    trimmed !== "-" &&
+    !isUnassessedPlaceholderDescription(trimmed) &&
+    !looksLikeTechnicalIdentifier(trimmed, knownIds)
+  ) {
     return trimmed;
   }
 
